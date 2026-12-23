@@ -68,6 +68,7 @@ import io.github.artcraftandroid.capcraft.ui.editor.EditorMetrics
 import io.github.artcraftandroid.capcraft.ui.editor.EditorViewModel
 import io.github.artcraftandroid.capcraft.ui.editor.Panel
 import io.github.artcraftandroid.capcraft.ui.editor.Thumbs
+import io.github.artcraftandroid.capcraft.ui.editor.isReelFrame
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -937,15 +938,29 @@ private fun RatioPanel(vm: EditorViewModel) {
     val t = vm.timeline ?: return
     val fills = remember(t.revision, vm.fillChosen) { vm.fills }
     val collage = remember(t.revision) { vm.session?.collage() != null }
+    val reel = isReelFrame(t.width.toInt(), t.height.toInt())
     PanelFrame(
         "Ratio",
         vm,
-        height = 180.dp,
+        height = if (reel) 220.dp else 180.dp,
         // a collage's pictures are sized to their cells instead
         left = if (collage) null else {
             { FitOrFill(fills) { vm.setFraming(t.width.toInt(), t.height.toInt(), it) } }
         },
     ) {
+        if (reel) {
+            val on = vm.safeAreaOn
+            Text(
+                "Reels safe area",
+                style = Type.Small.copy(fontSize = 13.sp, color = if (on) Color.Black else Palette.DockText),
+                modifier = Modifier
+                    .padding(start = 12.dp, top = 12.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (on) Color.White else Color(0xFF3A3A3A))
+                    .clickable { vm.toggleSafeArea() }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            )
+        }
         Row(
             Modifier.fillMaxWidth().weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
             verticalAlignment = Alignment.Bottom,

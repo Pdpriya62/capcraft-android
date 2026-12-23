@@ -111,6 +111,7 @@ private const val BEATS = "capcraftBeats"
 /** The app's settings file, and the linkage switch in it. */
 private const val SETTINGS = "capcraft-settings"
 private const val LINKAGE_KEY = "linkage"
+private const val SAFE_AREA_KEY = "safe-area"
 
 /** Where the timeline keeps its linkage note (the bridge's `LINKAGE`). */
 private const val LINKAGE_EXTRA = "capcraftLinkage"
@@ -148,6 +149,17 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
         getApplication<Application>().getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).edit().putBoolean(LINKAGE_KEY, on).apply()
         runCatching { io.github.artcraftandroid.capcraft.core.setLinkage(on) }
         message = if (on) "Elements follow the main track" else "Elements stay where they are"
+    }
+
+    /** Whether the preview of a 9:16 frame marks what a Reel's own buttons and caption cover; kept on the phone, never exported. */
+    var safeAreaOn by mutableStateOf(
+        app.getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).getBoolean(SAFE_AREA_KEY, false),
+    )
+        private set
+
+    fun toggleSafeArea() {
+        safeAreaOn = !safeAreaOn
+        getApplication<Application>().getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).edit().putBoolean(SAFE_AREA_KEY, safeAreaOn).apply()
     }
     var panel: Panel? by mutableStateOf(null)
     var message: String? by mutableStateOf(null)
