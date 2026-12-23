@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.capcraft.core.ClipView
+import io.github.artcraftandroid.capcraft.core.FrameFit
 import io.github.artcraftandroid.capcraft.core.MobileSession
 import io.github.artcraftandroid.capcraft.core.RowKind
 import io.github.artcraftandroid.capcraft.core.RowView
@@ -882,12 +883,23 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
             return ((w * scale).toInt() / 2 * 2) to ((h * scale).toInt() / 2 * 2)
         }
 
-    /** Every picture on the main track scaled to fill the frame (cropping), or back to fitting it. */
-    fun fillAll(fill: Boolean) {
-        val main = timeline?.rows?.firstOrNull { it.kind == RowKind.MAIN } ?: return
-        val batch = org.json.JSONArray()
-        main.clips.forEach { c -> batch.put(JSONObject().put("op", "setClipTransform").put("clipId", c.id).put("scale", if (fill) 1.0 else 1.0)) }
-        edit { applyBatch(batch.toString()) }
+    /** Fit or Fill as last chosen: what a new frame is given while the pictures, the frame's own shape, say neither. */
+    var fillChosen by mutableStateOf(false)
+        private set
+
+    /** Whether the main track's pictures cover the frame (true) or sit whole in it (false); null when they do neither alike. */
+    val fills: Boolean?
+        get() = when (runCatching { session?.framing() }.getOrNull()) {
+            FrameFit.FILL -> true
+            FrameFit.FIT -> false
+            FrameFit.SAME -> fillChosen
+            else -> null
+        }
+
+    /** The frame set to [w] by [h] and the main track's pictures sized to it, covering it or whole in it, as one undo step. */
+    fun setFraming(w: Int, h: Int, fill: Boolean) {
+        fillChosen = fill
+        edit { setFraming(w.toUInt(), h.toUInt(), fill) }
     }
 
     // the captions as SubRip, between being written and the user saying where they go

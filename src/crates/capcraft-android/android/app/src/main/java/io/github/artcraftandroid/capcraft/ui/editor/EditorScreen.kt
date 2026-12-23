@@ -68,6 +68,7 @@ import io.github.artcraftandroid.capcraft.ui.Palette
 import io.github.artcraftandroid.capcraft.ui.Type
 import io.github.artcraftandroid.capcraft.ui.common.Toast
 import io.github.artcraftandroid.capcraft.ui.editor.panels.PanelHost
+import io.github.artcraftandroid.capcraft.ui.editor.panels.ratioLabel
 import io.github.artcraftandroid.capcraft.ui.export.ExportScreen
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -446,6 +447,17 @@ private fun PlayBar(vm: EditorViewModel) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clickable { vm.fullscreen = true }, contentAlignment = Alignment.Center) {
                 Glyph(LucideIcons.Expand, Palette.DockText, size = 24.dp, description = "Full screen")
+            }
+            if (t != null && t.height > 0u) {
+                // the frame's ratio, and the way to change it
+                Row(
+                    Modifier.height(36.dp).clip(RoundedCornerShape(6.dp)).clickable { vm.stop(); vm.panel = Panel.Ratio }.padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Glyph(LucideIcons.Ratio, Palette.DockText, size = 20.dp, description = "Aspect ratio")
+                    Spacer(Modifier.width(5.dp))
+                    Text(ratioLabel(t.width.toInt(), t.height.toInt()), style = Type.Small.copy(color = Palette.DockText), maxLines = 1)
+                }
             }
         }
         Box(Modifier.size(44.dp).clickable { vm.togglePlay() }, contentAlignment = Alignment.Center) {
