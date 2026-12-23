@@ -1,0 +1,25 @@
+name: Engine test
+on:
+  push:
+    branches: ['ci/**']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install ffmpeg
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src
+          cache-on-failure: true
+      - working-directory: src
+        env:
+          FFMPEG_DIR: /opt/homebrew/opt/ffmpeg
+        run: |
+          rustup toolchain install
+          rustup component add clippy
+          cargo test -p capcraft-android --lib
+          cargo clippy -p capcraft-android --lib --tests -- -D warnings
