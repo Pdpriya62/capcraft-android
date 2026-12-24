@@ -146,6 +146,7 @@ private fun languageOf(m: SpeechModel): String = when (m.id) {
     "tiny" -> "Auto detect (fast)"
     "base" -> "Auto detect"
     "base.en" -> "English"
+    "hinglish" -> "Hindi, in English letters (Hinglish)"
     else -> m.label
 }
 
@@ -171,7 +172,7 @@ fun AutoCaptionsSheet(vm: EditorViewModel, lyrics: Boolean = false) {
 
     LaunchedEffect(refresh) {
         models = withContext(Threads.thumbnails) {
-            runCatching { captionModels().filter { it.id == "tiny" || it.id == "base" || it.id == "base.en" } }.getOrDefault(emptyList())
+            runCatching { captionModels().filter { it.id == "tiny" || it.id == "base" || it.id == "base.en" || it.id == "hinglish" } }.getOrDefault(emptyList())
         }
     }
     DisposableEffect(Unit) { onDispose { if (job != null) runCatching { cancelSpeech() } } }
