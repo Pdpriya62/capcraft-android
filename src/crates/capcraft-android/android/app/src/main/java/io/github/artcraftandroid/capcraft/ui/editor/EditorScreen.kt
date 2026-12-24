@@ -27,6 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -352,7 +354,11 @@ private fun rememberFrames(vm: EditorViewModel, width: Int, height: Int): ImageB
     val meter = remember { ScrubMeter() }
     val session = vm.session
     val revision = vm.timeline?.revision
-    LaunchedEffect(session, revision, width, height, vm.playing) {
+    // while it moves, the picture may be made smaller; at rest it is always made whole
+    val share = vm.previewShare
+    val movingW = (width / share / 2 * 2).coerceAtLeast(2)
+    val movingH = (height / share / 2 * 2).coerceAtLeast(2)
+    LaunchedEffect(session, revision, width, height, share, vm.playing) {
         val s = session ?: return@LaunchedEffect
         if (vm.playing) {
             // which frame of the timeline an instant falls in, and the instant a frame is made for: a quarter of the way
@@ -364,7 +370,7 @@ private fun rememberFrames(vm: EditorViewModel, width: Int, height: Int): ImageB
             fun timeOf(frame: Long) = (4 * frame + 1) * den * 1_000_000L / (4 * num)
             suspend fun make(frame: Long): Bitmap? {
                 val pic = withContext(Threads.preview) {
-                    runCatching { s.frame(timeOf(frame), width.toUInt(), height.toUInt(), Motion.PLAYING) }.getOrNull()
+                    runCatching { s.frame(timeOf(frame), movingW.toUInt(), movingH.toUInt(), Motion.PLAYING) }.getOrNull()
                 } ?: return null
                 val b = pic.intoBitmap(buffers.take()) ?: return null
                 buffers.put(b)
@@ -391,7 +397,7 @@ private fun rememberFrames(vm: EditorViewModel, width: Int, height: Int): ImageB
                     frames++
                     val now = System.nanoTime()
                     if (now - since >= 2_000_000_000L) {
-                        android.util.Log.d("CapCraft", "preview %.1f fps at %dx%d, %d frames skipped".format(frames * 1e9 / (now - since), width, height, skipped))
+                        android.util.Log.d("CapCraft", "preview %.1f fps at %dx%d, %d frames skipped".format(frames * 1e9 / (now - since), movingW, movingH, skipped))
                         frames = 0
                         skipped = 0
                         since = now
@@ -403,8 +409,9 @@ private fun rememberFrames(vm: EditorViewModel, width: Int, height: Int): ImageB
         } else {
             suspend fun show(at: Long, motion: Motion) {
                 val started = System.nanoTime()
+                val (w, h) = if (motion == Motion.SCRUBBING) movingW to movingH else width to height
                 val pic = withContext(Threads.preview) {
-                    runCatching { s.frame(at, width.toUInt(), height.toUInt(), motion) }.getOrNull()
+                    runCatching { s.frame(at, w.toUInt(), h.toUInt(), motion) }.getOrNull()
                 } ?: return
                 if (motion == Motion.SCRUBBING) meter.add(started)
                 val b = pic.intoBitmap(buffers.take()) ?: return
@@ -425,7 +432,7 @@ private fun rememberFrames(vm: EditorViewModel, width: Int, height: Int): ImageB
                     show(at, Motion.SCRUBBING)
                     rest = launch {
                         delay(SCRUB_REST_MS)
-                        meter.rest(width, height)
+                        meter.rest(movingW, movingH)
                         show(at, Motion.STILL)
                     }
                 } else {
@@ -458,6 +465,18 @@ private fun PlayBar(vm: EditorViewModel) {
                     Spacer(Modifier.width(5.dp))
                     Text(ratioLabel(t.width.toInt(), t.height.toInt()), style = Type.Small.copy(color = Palette.DockText), maxLines = 1)
                 }
+            }
+            // how much of the preview's size is drawn while it moves, for a phone too slow for all of it
+            val share = vm.previewShare
+            Box(
+                Modifier.height(40.dp).clickable { vm.nextPreviewShare() }.padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (share == 1) "Full" else "1/$share",
+                    style = Type.Small.copy(color = if (share == 1) Palette.DockText else Palette.Accent),
+                    modifier = Modifier.semantics { contentDescription = if (share == 1) "Preview quality: full" else "Preview quality: 1/$share" },
+                )
             }
         }
         Box(Modifier.size(44.dp).clickable { vm.togglePlay() }, contentAlignment = Alignment.Center) {
