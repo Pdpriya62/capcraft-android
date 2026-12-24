@@ -111,6 +111,10 @@ private const val BEATS = "capcraftBeats"
 private const val SETTINGS = "capcraft-settings"
 private const val LINKAGE_KEY = "linkage"
 
+/** The preview's quality in the settings file, and the choices: one part in this many of its width and height. */
+private const val PREVIEW_SHARE_KEY = "preview-share"
+private val PREVIEW_SHARES = listOf(1, 2, 4)
+
 /** Where the timeline keeps its linkage note (the bridge's `LINKAGE`). */
 private const val LINKAGE_EXTRA = "capcraftLinkage"
 
@@ -147,6 +151,21 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
         getApplication<Application>().getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).edit().putBoolean(LINKAGE_KEY, on).apply()
         runCatching { io.github.artcraftandroid.capcraft.core.setLinkage(on) }
         message = if (on) "Elements follow the main track" else "Elements stay where they are"
+    }
+
+    /**
+     * The preview's quality while it plays or is scrubbed: 1 draws it whole, 2 at half the width and
+     * height, 4 at a quarter. A paused frame and the export are always whole. Kept on the phone.
+     */
+    var previewShare by mutableStateOf(
+        app.getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).getInt(PREVIEW_SHARE_KEY, 1).takeIf { it in PREVIEW_SHARES } ?: 1,
+    )
+        private set
+
+    fun nextPreviewShare() {
+        previewShare = PREVIEW_SHARES[(PREVIEW_SHARES.indexOf(previewShare) + 1) % PREVIEW_SHARES.size]
+        getApplication<Application>().getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).edit().putInt(PREVIEW_SHARE_KEY, previewShare).apply()
+        message = if (previewShare == 1) "Preview plays at full quality" else "Preview plays at 1/$previewShare quality. Export is not changed"
     }
     var panel: Panel? by mutableStateOf(null)
     var message: String? by mutableStateOf(null)
