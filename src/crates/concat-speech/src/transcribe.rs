@@ -264,6 +264,16 @@ fn speech_spans(dirs: &AppDirs, samples: &[f32], threads: usize) -> Vec<(f64, f6
     })
 }
 
+/// Where `samples` (16 kHz mono) are speech, in seconds, by the voice
+/// detector that ships with the app: nothing is downloaded. Empty when there
+/// is none, and when the detector cannot run.
+pub fn speech_in(dirs: &AppDirs, samples: &[f32]) -> Vec<(f64, f64)> {
+    // One thread: the detector works through the sound in slices of 32 ms,
+    // each too little to share out. On every core of a busy phone the threads
+    // waited on each other, and it did not finish.
+    speech_spans(dirs, samples, 1)
+}
+
 /// A caption's span drawn in to the speech it covers. Whisper starts a
 /// caption where the one before it ended, so the silence between two lines
 /// went to the second, which came up seconds before it was said (#438); the
