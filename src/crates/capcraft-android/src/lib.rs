@@ -38,6 +38,7 @@ pub mod beats;
 pub mod body;
 pub mod cutout;
 pub mod deflicker;
+pub mod duck;
 pub mod enhance;
 pub mod export;
 pub mod frames;
