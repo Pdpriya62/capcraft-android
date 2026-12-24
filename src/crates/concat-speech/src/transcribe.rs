@@ -101,7 +101,21 @@ const KNOWN_MODELS: &[KnownModel] = &[
         sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
         english_only: false,
     },
+    KnownModel {
+        id: HINGLISH,
+        label: "Hinglish",
+        blurb: "Hindi, and Hindi mixed with English, in Roman letters.",
+        approx_bytes: 147_951_465,
+        sha256: "4e9caa5f4b0416824d7cbeec22a37ef78a05e4b0189864eed65cd56d81c6b0a8",
+        english_only: false,
+    },
 ];
+
+/// Whisper's `base` taught to write Hindi as it is typed in chats, in Roman
+/// letters: Oriserve's Whisper-Hindi2Hinglish-Swift. It was taught without
+/// timestamps and told that what it hears is English, so it is run that way;
+/// asked for times, it garbles the start of what it writes.
+const HINGLISH: &str = "hinglish";
 
 fn known(id: &str) -> Option<&'static KnownModel> {
     KNOWN_MODELS.iter().find(|model| model.id == id)
@@ -118,6 +132,11 @@ const UPSTREAM_COMMIT: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
 
 /// Where the mirror was filled from, and the second place a download tries.
 fn model_upstream(id: &str) -> String {
+    if id == HINGLISH {
+        return "https://huggingface.co/anish2305/airnote-hinglish-stt-ggml/resolve/\
+                d4f718b3eb4f3f8026a54c315bcfc54277225b02/ggml-oriserve-hinglish-fp16.bin"
+            .to_owned();
+    }
     format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/{UPSTREAM_COMMIT}/ggml-{id}.bin")
 }
 
@@ -544,21 +563,23 @@ impl Transcriber {
             return Err("transcription cancelled".to_owned());
         }
 
+        let hinglish = request.model_id == HINGLISH;
+        // Hinglish gives no times of its own: its words are timed, and
+        // gathered into phrases when it is phrases that are asked for.
+        let by_word = request.words || hinglish;
         let mut loaded = self
             .model
             .lock()
             .map_err(|_| "transcriber state poisoned".to_owned())?;
         if !loaded
             .as_ref()
-            .is_some_and(|model| model.id == request.model_id && model.words == request.words)
+            .is_some_and(|model| model.id == request.model_id && model.words == by_word)
         {
             // Load before overwriting: a failed load keeps the old model.
             progress(JobStage::Loading);
             cpu_backend()?;
             let mut how = WhisperContextParameters::default();
-            if request.words
-                && let Some(model_preset) = word_heads(&request.model_id)
-            {
+            if by_word && let Some(model_preset) = word_heads(&request.model_id) {
                 // The two do not go together, and whisper drops the timing.
                 how.flash_attn(false);
                 how.dtw_parameters(DtwParameters {
@@ -570,7 +591,7 @@ impl Transcriber {
                 .map_err(|error| format!("could not load the model: {error}"))?;
             *loaded = Some(LoadedModel {
                 id: request.model_id.clone(),
-                words: request.words,
+                words: by_word,
                 context,
             });
         }
@@ -586,97 +607,127 @@ impl Transcriber {
         let threads = std::thread::available_parallelism()
             .map(|count| count.get().saturating_sub(2).clamp(1, 8))
             .unwrap_or(4);
-        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-        params.set_n_threads(threads as i32);
-        // The language is whisper's to hear, when it can hear more than
-        // one: a multilingual model detects it from the first window. An
-        // English-only model asked for "auto" still runs the detection,
-        // over a vocabulary it was never trained on, and "hears" Thai at
-        // one percent - so it is simply told English.
-        params.set_language(Some(if context.is_multilingual() {
-            "auto"
-        } else {
-            "en"
-        }));
-        params.set_print_special(false);
-        params.set_print_progress(false);
-        params.set_print_realtime(false);
-        params.set_print_timestamps(false);
-        params.set_suppress_blank(true);
-        if request.words {
-            params.set_token_timestamps(true);
-            params.set_max_len(1);
-            params.set_split_on_word(true);
-        }
-        // The raw hooks, not `set_abort_callback_safe`. whisper-rs 0.16's
-        // safe one hands whisper a pointer to a boxed trait object with a
-        // trampoline typed for the closure itself, so whisper reads the
-        // box's two words as the closure and the answer is whatever byte
-        // sits there: true, as a rule, and every encode was aborted before
-        // it began - "failed to encode", error -6, on the first clip. The
-        // flag itself is what whisper is given here, and it outlives the
-        // call: `cancel` is held to the end of this function.
-        // SAFETY: `abort_when_set` reads `user_data` as the `AtomicBool`
-        // inside `cancel`, which lives until `full` has returned.
-        unsafe {
-            params.set_abort_callback(Some(abort_when_set));
-            params.set_abort_callback_user_data(Arc::as_ptr(&cancel) as *mut std::ffi::c_void);
-        }
-        // Whisper calls back as it starts each window, with how far into
-        // the sound it is; the window it starts reads thirty seconds more.
-        let window = (30.0 / request.window).min(1.0) as f32;
-        progress(JobStage::Working {
-            done: 0.0,
-            next: window,
-        });
-        params.set_progress_callback_safe(move |percent: i32| {
-            let done = (percent as f32 / 100.0).clamp(0.0, 1.0);
-            progress(JobStage::Working {
-                done,
-                next: (done + window).min(1.0),
-            });
-        });
 
         // Where the speech is, for timing the captions; see `VAD_MODEL`.
         // Without it the captions come out as whisper timed them.
         let speech = speech_spans(dirs, &samples, threads);
-        let run = state.full(params, &samples);
+        let length = samples.len() as f64 / 16_000.0;
+        // Whisper goes from one window to the next by its own timestamps. A
+        // model that writes none would cut a word at every thirtieth second,
+        // so it is given the speech a window at a time.
+        let stretches = if hinglish {
+            stretches(&speech, length)
+        } else {
+            vec![(0.0, length)]
+        };
+        let progress: Arc<Mutex<dyn FnMut(JobStage) + Send>> = Arc::new(Mutex::new(progress));
+        let mut segments: Vec<Segment> = Vec::new();
+        for (from, to) in stretches {
+            let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+            params.set_n_threads(threads as i32);
+            // The language is whisper's to hear, when it can hear more than
+            // one: a multilingual model detects it from the first window. An
+            // English-only model asked for "auto" still runs the detection,
+            // over a vocabulary it was never trained on, and "hears" Thai at
+            // one percent - so it is simply told English.
+            params.set_language(Some(if context.is_multilingual() && !hinglish {
+                "auto"
+            } else {
+                "en"
+            }));
+            params.set_print_special(false);
+            params.set_print_progress(false);
+            params.set_print_realtime(false);
+            params.set_print_timestamps(false);
+            params.set_suppress_blank(true);
+            params.set_no_timestamps(hinglish);
+            if by_word {
+                params.set_token_timestamps(true);
+                params.set_max_len(1);
+                params.set_split_on_word(true);
+            }
+            // The raw hooks, not `set_abort_callback_safe`. whisper-rs 0.16's
+            // safe one hands whisper a pointer to a boxed trait object with a
+            // trampoline typed for the closure itself, so whisper reads the
+            // box's two words as the closure and the answer is whatever byte
+            // sits there: true, as a rule, and every encode was aborted before
+            // it began - "failed to encode", error -6, on the first clip. The
+            // flag itself is what whisper is given here, and it outlives the
+            // call: `cancel` is held to the end of this function.
+            // SAFETY: `abort_when_set` reads `user_data` as the `AtomicBool`
+            // inside `cancel`, which lives until `full` has returned.
+            unsafe {
+                params.set_abort_callback(Some(abort_when_set));
+                params.set_abort_callback_user_data(Arc::as_ptr(&cancel) as *mut std::ffi::c_void);
+            }
+            // Whisper calls back as it starts each window, with how far into
+            // the sound it is; the window it starts reads thirty seconds more.
+            let (base, share) = ((from / length) as f32, ((to - from) / length) as f32);
+            let window = (30.0 / length).min(1.0) as f32;
+            let report = move |done: f32, progress: &Mutex<dyn FnMut(JobStage) + Send>| {
+                if let Ok(mut progress) = progress.lock() {
+                    progress(JobStage::Working {
+                        done,
+                        next: (done + window).min(1.0),
+                    });
+                }
+            };
+            report(base, &progress);
+            let shared = Arc::clone(&progress);
+            params.set_progress_callback_safe(move |percent: i32| {
+                let done = (percent as f32 / 100.0).clamp(0.0, 1.0);
+                report(base + done * share, &shared);
+            });
 
-        // An abort ends whisper's run as an error of its own - "failed to
-        // encode", -6 - so a Cancel read as a failure, and the person was
-        // told transcription failed when they had stopped it (#388).
-        if let Err(error) = run {
+            let heard =
+                &samples[(from * 16_000.0) as usize..((to * 16_000.0) as usize).min(samples.len())];
+            let run = state.full(params, heard);
+
+            // An abort ends whisper's run as an error of its own - "failed to
+            // encode", -6 - so a Cancel read as a failure, and the person was
+            // told transcription failed when they had stopped it (#388).
+            if let Err(error) = run {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("transcription cancelled".to_owned());
+                }
+                return Err(format!("transcription failed: {error}"));
+            }
             if cancel.load(Ordering::Relaxed) {
                 return Err("transcription cancelled".to_owned());
             }
-            return Err(format!("transcription failed: {error}"));
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err("transcription cancelled".to_owned());
-        }
 
-        if request.words {
-            let words = state.as_iter().filter_map(|segment| {
-                let times: Vec<i64> = (0..segment.n_tokens())
-                    .filter_map(|index| Some(segment.get_token(index)?.token_data().t_dtw))
-                    .collect();
-                let text = segment.to_str_lossy().ok()?.trim().to_owned();
-                let own = (segment.start_timestamp(), segment.end_timestamp());
-                Some((text, own, times))
-            });
-            return Ok(at_quiet(timed_words(words, &speech), &samples));
-        }
-        Ok(state
-            .as_iter()
-            .filter_map(|segment| {
+            if by_word {
+                let words = state.as_iter().filter_map(|segment| {
+                    let times: Vec<i64> = (0..segment.n_tokens())
+                        .filter_map(|index| Some(segment.get_token(index)?.token_data().t_dtw))
+                        .collect();
+                    let text = segment.to_str_lossy().ok()?.trim().to_owned();
+                    let own = (segment.start_timestamp(), segment.end_timestamp());
+                    Some((text, own, times))
+                });
+                let speech: Vec<(f64, f64)> =
+                    speech.iter().map(|(a, b)| (a - from, b - from)).collect();
+                segments.extend(timed_words(words, &speech).into_iter().map(|word| Segment {
+                    start: word.start + from,
+                    end: word.end + from,
+                    text: word.text,
+                }));
+                continue;
+            }
+            segments.extend(state.as_iter().filter_map(|segment| {
                 // Whisper's timestamps are centiseconds.
                 let start = segment.start_timestamp() as f64 / 100.0;
                 let end = segment.end_timestamp() as f64 / 100.0;
                 let (start, end) = on_speech(start, end, &speech);
                 let text = segment.to_str_lossy().ok()?.trim().to_owned();
                 keep_segment(start, end, text)
-            })
-            .collect())
+            }));
+        }
+        if !by_word {
+            return Ok(segments);
+        }
+        let words = at_quiet(segments, &samples);
+        Ok(if request.words { words } else { phrases(words) })
     }
 
     /// Asks the running transcription to stop at its next check.
@@ -690,6 +741,63 @@ impl Transcriber {
     }
 }
 
+/// The speech in a sound of `length` seconds as stretches that each fit one of
+/// whisper's windows, broken in the quiet between words where there is one.
+/// All of the sound, when no speech was detected in it.
+fn stretches(speech: &[(f64, f64)], length: f64) -> Vec<(f64, f64)> {
+    const LONGEST: f64 = 28.0;
+    /// Kept either side of the speech, which is found a little late.
+    const EDGE: f64 = 0.2;
+    let whole = [(0.0, length)];
+    let speech = if speech.is_empty() { &whole } else { speech };
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for &(from, to) in speech {
+        match out.last_mut() {
+            Some(last) if to - last.0 <= LONGEST => last.1 = to,
+            _ => {
+                // one breath longer than a window has no quiet to break at
+                let mut from = from;
+                while to - from > LONGEST {
+                    out.push((from, from + LONGEST));
+                    from += LONGEST;
+                }
+                out.push((from, to));
+            }
+        }
+    }
+    let ends: Vec<f64> = out.iter().map(|span| span.1).collect();
+    for (index, span) in out.iter_mut().enumerate() {
+        let before = if index == 0 { 0.0 } else { ends[index - 1] };
+        span.0 = (span.0 - EDGE).max(before);
+        span.1 = (span.1 + EDGE).min(length);
+    }
+    out
+}
+
+/// Words gathered into phrases, as whisper gives them itself when it writes
+/// times: one ends with its sentence, at a quiet, or when it is long.
+fn phrases(words: Vec<Segment>) -> Vec<Segment> {
+    const QUIET: f64 = 0.7;
+    const LONGEST: usize = 12;
+    let mut out: Vec<(usize, Segment)> = Vec::new();
+    for word in words {
+        match out.last_mut() {
+            Some((count, phrase))
+                if *count < LONGEST
+                    && word.start - phrase.end < QUIET
+                    && !phrase.text.ends_with(['.', '?', '!']) =>
+            {
+                *count += 1;
+                phrase.end = word.end;
+                phrase.text.push(' ');
+                phrase.text.push_str(&word.text);
+            }
+            _ => out.push((1, word)),
+        }
+    }
+    out.into_iter().map(|(_, phrase)| phrase).collect()
+}
+
 /// How the words of `model_id` are timed: by which of the model's attention
 /// heads follow the sound (whisper.cpp's DTW), which differ from one model
 /// to the next. None for a model that is not known here, whose words keep
@@ -699,7 +807,7 @@ fn word_heads(model_id: &str) -> Option<DtwModelPreset> {
         "tiny.en" => DtwModelPreset::TinyEn,
         "tiny" => DtwModelPreset::Tiny,
         "base.en" => DtwModelPreset::BaseEn,
-        "base" => DtwModelPreset::Base,
+        "base" | HINGLISH => DtwModelPreset::Base,
         "small.en" => DtwModelPreset::SmallEn,
         "small" => DtwModelPreset::Small,
         _ => return None,
@@ -844,6 +952,37 @@ mod tests {
     }
 
     #[test]
+    fn speech_is_heard_in_stretches_that_fit_a_window() {
+        // two that fit together, one that does not, and one breath too long
+        let speech = [(1.0, 10.0), (11.0, 25.0), (27.0, 40.0), (50.0, 90.0)];
+        let spans = stretches(&speech, 95.0);
+        assert_eq!(spans.len(), 4);
+        assert_eq!(spans[0], (0.8, 25.2));
+        assert_eq!(spans[1], (26.8, 40.2));
+        assert_eq!((spans[2].1, spans[3].0), (78.2, 78.0));
+        assert!(spans.iter().all(|(from, to)| to - from < 30.0));
+        assert_eq!(stretches(&[], 5.0), vec![(0.0, 5.0)]);
+    }
+
+    #[test]
+    fn words_become_phrases_at_a_quiet_and_a_sentences_end() {
+        let word = |start: f64, text: &str| Segment {
+            start,
+            end: start + 0.3,
+            text: text.to_owned(),
+        };
+        let said = phrases(vec![
+            word(0.0, "Kya"),
+            word(0.4, "hai?"),
+            word(0.8, "Haan"),
+            word(2.5, "chalo"),
+        ]);
+        let texts: Vec<&str> = said.iter().map(|phrase| phrase.text.as_str()).collect();
+        assert_eq!(texts, ["Kya hai?", "Haan", "chalo"]);
+        assert!((said[0].end - 0.7).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_words_edges_move_to_the_quiet_beside_it() {
         // a second of tone, silent from 0.40 to 0.50 s
         let samples: Vec<f32> = (0..16_000)
@@ -939,7 +1078,7 @@ mod tests {
         for model in KNOWN_MODELS {
             let file = model_archive(model.id);
             assert_eq!(file, format!("ggml-{}.bin", model.id));
-            assert!(model_upstream(model.id).ends_with(&file));
+            assert!(model.id == HINGLISH || model_upstream(model.id).ends_with(&file));
             let sources = concat_host::models::sources(&file, &model_upstream(model.id));
             let (mirror, upstream) = (&sources[0], &sources[1]);
             assert!(mirror.contains(concat_host::models::RELEASE));
