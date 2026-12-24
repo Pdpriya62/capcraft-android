@@ -604,6 +604,8 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
     var exportMbps: Int? by mutableStateOf(null)
     /** The longest a part of the exported video may be, seconds, or 0 to leave it whole. */
     var exportSplit by mutableIntStateOf(0)
+    /** The export makes three videos, 9:16, 1:1 and 16:9, instead of one in the project's own shape. */
+    var exportShapes by mutableStateOf(false)
     /** The export settings sheet is down. */
     var exportSheet by mutableStateOf(false)
     /** The export makes a GIF rather than a video. */
