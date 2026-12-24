@@ -366,6 +366,7 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
             }
             result.onSuccess { (name, v) ->
                 timeline = v
+                transcripts[soundOf(v)]?.let { transcript = it }
                 if (selected != null && clip(selected!!) == null) selected = null
                 scheduleSave()
                 if (name.isNotEmpty()) message = (if (back) "Undo: " else "Redo: ") + name
@@ -864,6 +865,20 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
 
     /** The transcript heard for this project, kept while it is open; null until one is made. */
     var transcript: List<io.github.artcraftandroid.capcraft.core.TranscriptLine>? by mutableStateOf(null)
+        private set
+
+    /** The transcript that goes with each state of the sound it was heard on, so undo and redo bring it along. */
+    private val transcripts = HashMap<List<Any>, List<io.github.artcraftandroid.capcraft.core.TranscriptLine>>()
+
+    /** What is heard and when: the timeline's sounding clips, each with its file, its part of it and its place. */
+    private fun soundOf(view: TimelineView): List<Any> =
+        view.rows.flatMap { it.clips }.filter { it.audible }.map { listOf(it.path, it.sourceStartUs, it.startUs, it.durationUs, it.speed) }
+
+    /** Makes [lines] the transcript, being what is said on the timeline as [view] has it. */
+    fun keepTranscript(lines: List<io.github.artcraftandroid.capcraft.core.TranscriptLine>, view: TimelineView? = timeline) {
+        transcript = lines
+        view?.let { transcripts[soundOf(it)] = lines }
+    }
 
     /** Silences the timeline's sound (while recording a voice-over). */
     fun setMuted(muted: Boolean) {

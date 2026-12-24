@@ -92,7 +92,7 @@ fun TranscriptPanel(vm: EditorViewModel) {
             override fun onDone(lines: List<TranscriptLine>) {
                 scope.launch(Dispatchers.Main) {
                     job = null
-                    vm.transcript = lines
+                    vm.keepTranscript(lines)
                     if (lines.isEmpty()) vm.message = "No speech was found"
                 }
             }
@@ -153,10 +153,13 @@ fun TranscriptPanel(vm: EditorViewModel) {
         val all = vm.transcript ?: return
         val line = all.getOrNull(index) ?: return
         val gone = line.endUs - line.startUs
-        vm.edit { cutRange(line.startUs, line.endUs) }
         // the lines after it come forward by what was taken out
-        vm.transcript = all.filterIndexed { i, _ -> i != index }.map { l ->
+        val left = all.filterIndexed { i, _ -> i != index }.map { l ->
             if (l.startUs >= line.endUs) TranscriptLine(l.startUs - gone, l.endUs - gone, l.text) else l
+        }
+        vm.keepTranscript(all)
+        vm.edit {
+            cutRange(line.startUs, line.endUs).also { view -> scope.launch(Dispatchers.Main) { vm.keepTranscript(left, view) } }
         }
     }
 
@@ -173,9 +176,10 @@ fun TranscriptPanel(vm: EditorViewModel) {
                     "Remove pauses",
                     style = Type.Small.copy(color = Palette.Accent),
                     modifier = Modifier.clickable {
+                        vm.keepTranscript(lines)
                         vm.edit {
                             val done = removePauses(400_000, lines)
-                            scope.launch(Dispatchers.Main) { vm.transcript = done.lines }
+                            scope.launch(Dispatchers.Main) { vm.keepTranscript(done.lines, done.view) }
                             done.view
                         }
                     }.padding(8.dp),
