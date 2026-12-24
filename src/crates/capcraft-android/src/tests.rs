@@ -1698,3 +1698,55 @@ fn a_drag_shows_what_the_playhead_at_rest_will() {
         delete_project(made.path).expect("deleted");
     }
 }
+
+#[test]
+fn a_project_file_opens_as_a_project_of_its_own() {
+    use crate::projectfile::{adopt_project, project_parts, unpack_folder};
+    start();
+    let made = create_project("Carried".to_owned(), 1080, 1920, 30).expect("made");
+    let from = std::path::Path::new(&made.path);
+    let media = crate::library::media_folder(made.path.clone()).expect("folder");
+    let inside = format!("{media}/carried.bmp");
+    // a 2 by 2 bitmap: header, sizes, one plane of 24 bits, grey
+    let mut bytes = b"BM".to_vec();
+    for word in [70u32, 0, 54, 40, 2, 2, 1 | (24 << 16), 0, 0, 0, 0, 0, 0] {
+        bytes.extend(word.to_le_bytes());
+    }
+    bytes.extend([128u8; 16]);
+    std::fs::write(&inside, bytes).expect("written");
+    let session = MobileSession::open(made.path.clone()).expect("opens");
+    let id = session.import(inside).expect("imports").id;
+    session.add_to_main(vec![id], 0).expect("placed");
+    session.save().expect("saved");
+    std::fs::create_dir_all(from.join("cache")).expect("cache");
+    std::fs::write(from.join("cache/reverse-1.mp4"), b"kept").expect("copy");
+    std::fs::write(from.join("cache/peaks-1"), b"made again").expect("preview");
+
+    let parts = project_parts(made.path.clone()).expect("parts");
+    for part in ["concat.json", "media/carried.bmp", "cache/reverse-1.mp4"] {
+        assert!(parts.iter().any(|it| it == part), "{part}: {parts:?}");
+    }
+    assert!(!parts.iter().any(|it| it == "cache/peaks-1"), "{parts:?}");
+
+    let to = unpack_folder().expect("a folder");
+    for part in &parts {
+        let place = std::path::Path::new(&to).join(part);
+        std::fs::create_dir_all(place.parent().expect("a folder")).expect("made");
+        std::fs::copy(from.join(part), place).expect("unpacked");
+    }
+    let old = made.path.clone();
+    delete_project(made.path).expect("the first one is gone");
+    let opened = adopt_project(to.clone(), old.clone()).expect("adopted");
+    assert_eq!(opened.name, "Carried");
+    let document = std::fs::read_to_string(std::path::Path::new(&to).join("concat.json"));
+    let document = document.expect("read");
+    assert!(document.contains(&format!("{to}/media/carried.bmp")));
+    assert!(!document.contains(&old), "nothing points at the old folder");
+    delete_project(opened.path).expect("deleted");
+
+    // a zip of something else leaves nothing behind
+    let to = unpack_folder().expect("a folder");
+    std::fs::write(std::path::Path::new(&to).join("notes.txt"), b"hello").expect("written");
+    assert!(adopt_project(to.clone(), old).is_err());
+    assert!(!std::path::Path::new(&to).exists());
+}

@@ -341,7 +341,7 @@ fn active_timeline(document: &Value) -> Option<&Value> {
 /// A new, empty folder no project has: named by the time, to the
 /// millisecond, and claimed by creating it, so two projects made at once
 /// never share one.
-fn fresh_folder(root: &Path) -> Result<PathBuf, MobileError> {
+pub(crate) fn fresh_folder(root: &Path) -> Result<PathBuf, MobileError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis());
@@ -365,7 +365,7 @@ fn fresh_folder(root: &Path) -> Result<PathBuf, MobileError> {
 
 /// `path`, when it is a project folder inside the library: nothing outside
 /// it is ever deleted or rewritten.
-fn inside_library(path: &str) -> Result<PathBuf, MobileError> {
+pub(crate) fn inside_library(path: &str) -> Result<PathBuf, MobileError> {
     let root = std::fs::canonicalize(&context()?.projects)
         .map_err(|error| format!("could not read the projects folder: {error}"))?;
     let folder = std::fs::canonicalize(path)
@@ -397,7 +397,7 @@ fn copy_tree(from: &Path, to: &Path, skip: &Path) -> std::io::Result<()> {
 }
 
 /// Every string in `value` that starts with `old` starts with `new` instead.
-fn repoint(value: &mut Value, old: &str, new: &str) {
+pub(crate) fn repoint(value: &mut Value, old: &str, new: &str) {
     match value {
         Value::String(text) if text.starts_with(old) => {
             *text = format!("{new}{}", &text[old.len()..]);
