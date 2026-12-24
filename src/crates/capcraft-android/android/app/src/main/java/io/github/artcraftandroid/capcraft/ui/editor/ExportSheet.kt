@@ -52,6 +52,8 @@ private val RESOLUTION_LABELS = listOf("480p", "720p", "1080p", "2k", "4k")
 private val FRAME_RATES = listOf(24, 25, 30, 50, 60)
 /** The bitrate stops, megabits a second. */
 private val MBPS = listOf(5, 10, 20, 50, 100)
+/** How long a part may be when the video is split, seconds; the first leaves it whole. */
+private val PARTS = listOf(0, 30, 60, 90)
 private val GIF_SIZES = listOf(240, 320, 480)
 private val GIF_RATES = listOf(8, 10, 15)
 
@@ -156,9 +158,25 @@ fun ExportSheet(vm: EditorViewModel, onExport: () -> Unit) {
                 // the suggestion is sticky, so it can be found again
                 vm.exportMbps = if (abs(chosen - suggested) <= max(1, suggested / 10)) null else chosen
             }
+            SettingSlider("Shape", if (vm.exportShapes) "Three videos, clips filling each" else "One video, as in the project", listOf("Project's", "9:16, 1:1, 16:9"), if (vm.exportShapes) 1f else 0f) {
+                vm.exportShapes = it >= 0.5f
+            }
+            // WhatsApp Status and the like take short videos, and how short has changed over time
+            val split = PARTS.indexOf(vm.exportSplit).coerceAtLeast(0)
+            SettingSlider("Split into parts", "For WhatsApp Status", PARTS.map { if (it == 0) "Off" else "${it}s" }, split.toFloat()) {
+                vm.exportSplit = PARTS[it.roundToInt().coerceIn(0, PARTS.size - 1)]
+            }
             Divider()
             val kbps = exportKbps(vm, dims[0].toInt(), dims[1].toInt())
-            val mb = (kbps + 128) / 8.0 / 1000.0 * (t.durationUs / 1e6)
+            // three shapes at the same short side: the square one has fewer pixels than the others
+            val mbs = if (vm.exportShapes) {
+                val short = minOf(dims[0], dims[1]).toInt()
+                val long = short * 16 / 9 / 2 * 2
+                exportKbps(vm, short, long) * 2 + exportKbps(vm, short, short) + 256
+            } else {
+                kbps
+            }
+            val mb = (mbs + 128) / 8.0 / 1000.0 * (t.durationUs / 1e6)
             Text(
                 "Estimated file size: %s MB".format(if (mb < 10) "%.1f".format(mb) else "${mb.roundToInt()}"),
                 style = Type.Small.copy(fontSize = 13.sp),

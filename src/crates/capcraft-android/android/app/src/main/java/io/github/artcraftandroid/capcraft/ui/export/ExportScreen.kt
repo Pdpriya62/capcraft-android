@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.capcraft.core.ExportListener
 import io.github.artcraftandroid.capcraft.core.ExportSettings
 import io.github.artcraftandroid.capcraft.core.GifSettings
+import io.github.artcraftandroid.capcraft.core.MobileException
+import io.github.artcraftandroid.capcraft.core.MobileSession
 import io.github.artcraftandroid.capcraft.core.Motion
 import io.github.artcraftandroid.capcraft.core.cancelExport
 import io.github.artcraftandroid.capcraft.core.exportPath
@@ -60,6 +62,7 @@ import io.github.artcraftandroid.capcraft.core.startGifExport
 import io.github.artcraftandroid.capcraft.engine.ExportService
 import io.github.artcraftandroid.capcraft.engine.Threads
 import io.github.artcraftandroid.capcraft.engine.intoBitmap
+import io.github.artcraftandroid.capcraft.engine.splitVideo
 import io.github.artcraftandroid.capcraft.engine.userMessage
 import io.github.artcraftandroid.capcraft.ui.Glyph
 import io.github.artcraftandroid.capcraft.ui.LucideIcons
@@ -80,8 +83,45 @@ import kotlinx.coroutines.withContext
 
 private sealed interface Stage {
     data class Running(val fraction: Float) : Stage
-    data class Done(val uri: Uri?) : Stage
+    /** Saved: [parts] holds every file when the video was split, in order, [uri] being the first. */
+    data class Done(val uri: Uri?, val parts: List<Uri> = emptyList()) : Stage
     data class Failed(val message: String) : Stage
+}
+
+/** A shape to export in; no [name] is the project's own, as it is. */
+private class Shape(val name: String?, val width: Int, val height: Int)
+
+/** The user stopped the export. */
+private class ExportStopped : Exception()
+
+/**
+ * Runs one export to its end and gives the file it wrote. An export that has just ended is let go
+ * of a moment after it says so, and until then the next is refused as busy: that is waited out.
+ */
+private suspend fun finished(onProgress: (Float) -> Unit, start: suspend (ExportListener) -> Unit): String {
+    val end = kotlinx.coroutines.CompletableDeferred<String>()
+    val listener = object : ExportListener {
+        override fun onProgress(fraction: Float) = onProgress(fraction)
+
+        override fun onDone(path: String) {
+            end.complete(path)
+        }
+
+        override fun onFailed(message: String, cancelled: Boolean) {
+            end.completeExceptionally(if (cancelled) ExportStopped() else java.io.IOException(message))
+        }
+    }
+    var tries = 0
+    while (true) {
+        try {
+            start(listener)
+            break
+        } catch (e: MobileException.Busy) {
+            if (++tries > 20) throw e
+            kotlinx.coroutines.delay(50)
+        }
+    }
+    return end.await()
 }
 
 /**
@@ -137,53 +177,75 @@ fun ExportScreen(vm: EditorViewModel, onClose: () -> Unit, onHome: () -> Unit) {
                 s.frame(0, w.toUInt(), h.coerceAtLeast(2).toUInt(), Motion.STILL).intoBitmap(null)
             }.getOrNull()
         }
-        val short = min(t.width.toInt(), t.height.toInt())
         val res = exportResolutionOf(vm)
-        val size = exportSize(t.width, t.height, res.toUInt())
-        val kbps = exportKbps(vm, size[0].toInt(), size[1].toInt())
         val gif = vm.exportGif
-        val name = "CapCraft_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + if (gif) ".gif" else ".mp4"
-        val out = withContext(Threads.commands) { exportPath(name) }
+        val longest = vm.exportSplit
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val appContext = context.applicationContext
-        val listener = object : ExportListener {
-            override fun onProgress(fraction: Float) {
-                ExportService.progress(appContext, fraction)
-                scope.launch(Dispatchers.Main) { progress = fraction }
-            }
-
-            override fun onDone(path: String) {
-                scope.launch {
-                    val uri = withContext(Dispatchers.IO) { if (gif) publishGif(appContext, File(path)) else publish(appContext, File(path)) }
-                    ExportService.finish(appContext, if (gif) "Saved to Pictures" else "Saved to your device")
-                    stage = Stage.Done(uri)
-                }
-            }
-
-            override fun onFailed(message: String, cancelled: Boolean) {
-                ExportService.finish(appContext, if (cancelled) null else "Export failed")
-                scope.launch(Dispatchers.Main) {
-                    if (cancelled) onClose() else stage = Stage.Failed(message)
-                }
-            }
+        // one video in the project's shape, or one in each of the shapes other apps want
+        val short = min(t.width.toInt(), t.height.toInt()) / 2 * 2
+        val long = short * 16 / 9 / 2 * 2
+        val shapes = if (vm.exportShapes && !gif) {
+            listOf(Shape("9x16", short, long), Shape("1x1", short, short), Shape("16x9", long, short))
+        } else {
+            listOf(Shape(null, t.width.toInt(), t.height.toInt()))
         }
         // the app may go to the background now: the service keeps it going
         ExportService.start(appContext)
-        val started = withContext(Threads.commands) {
-            runCatching {
-                if (gif) {
-                    startGifExport(s, GifSettings(out, vm.gifSize.toUInt(), vm.gifFps.toUInt()), listener)
-                } else {
-                    startExport(
-                        s,
-                        ExportSettings(res.toUInt(), vm.exportFps.toUInt(), kbps.toUInt(), false, out),
-                        listener,
-                    )
+        val saved = mutableListOf<Uri>()
+        try {
+            shapes.forEachIndexed { i, shape ->
+                val name = "CapCraft_" + stamp + (shape.name?.let { "_$it" } ?: "") + if (gif) ".gif" else ".mp4"
+                val out = withContext(Threads.commands) { exportPath(name) }
+                val size = exportSize(shape.width.toUInt(), shape.height.toUInt(), res.toUInt())
+                val kbps = exportKbps(vm, size[0].toInt(), size[1].toInt())
+                // another shape is made on a copy opened from the saved project and never saved itself,
+                // so the project and its undo steps stay as they are
+                val from = if (shape.name == null) s else withContext(Threads.commands) {
+                    s.save()
+                    MobileSession.open(vm.path).also { it.setFraming(shape.width.toUInt(), shape.height.toUInt(), true) }
+                }
+                val path = finished({ part ->
+                    val all = (i + part) / shapes.size
+                    ExportService.progress(appContext, all)
+                    scope.launch(Dispatchers.Main) { progress = all }
+                }) { listener ->
+                    withContext(Threads.commands) {
+                        if (gif) {
+                            startGifExport(from, GifSettings(out, vm.gifSize.toUInt(), vm.gifFps.toUInt()), listener)
+                        } else {
+                            startExport(from, ExportSettings(res.toUInt(), vm.exportFps.toUInt(), kbps.toUInt(), false, out), listener)
+                        }
+                    }
+                }
+                saved += withContext(Dispatchers.IO) {
+                    when {
+                        gif -> listOfNotNull(publishGif(appContext, File(path)))
+                        longest > 0 -> {
+                            // a video that can't be split is still a finished video
+                            val files = runCatching { splitVideo(File(path), longest) }
+                                .onFailure { android.util.Log.w("CapCraft", "the video stays whole", it) }
+                                .getOrDefault(listOf(File(path)))
+                            files.mapNotNull { publish(appContext, it) }
+                        }
+                        else -> listOfNotNull(publish(appContext, File(path)))
+                    }
                 }
             }
-        }
-        started.onFailure {
+            ExportService.finish(appContext, if (gif) "Saved to Pictures" else "Saved to your device")
+            stage = Stage.Done(saved.firstOrNull(), saved)
+        } catch (e: ExportStopped) {
             ExportService.finish(appContext, null)
-            stage = Stage.Failed(it.userMessage)
+            onClose()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // the page was left: nothing is waiting for the video any more
+            runCatching { cancelExport() }
+            ExportService.finish(appContext, null)
+            throw e
+        } catch (e: Exception) {
+            ExportService.finish(appContext, "Export failed")
+            val kept = if (saved.isEmpty()) "" else " ${saved.size} of the videos were saved before it."
+            stage = Stage.Failed(e.userMessage + kept)
         }
     }
 
@@ -276,11 +338,12 @@ fun ExportScreen(vm: EditorViewModel, onClose: () -> Unit, onHome: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Glyph(LucideIcons.CircleCheck, Palette.Accent, size = 20.dp)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (vm.exportGif || vm.exportPhoto) "Saved to Pictures" else "Saved to your device", style = Type.BodyStrong.copy(fontSize = 16.sp))
+                        val saved = if (vm.exportGif || vm.exportPhoto) "Saved to Pictures" else "Saved to your device"
+                        Text(if (st.parts.size > 1) "$saved as ${st.parts.size} videos" else saved, style = Type.BodyStrong.copy(fontSize = 16.sp))
                     }
                     Spacer(Modifier.height(26.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                        ShareTarget(LucideIcons.Share2, "Share") { st.uri?.let { share(context, it) } }
+                        ShareTarget(LucideIcons.Share2, "Share") { if (st.parts.size > 1) share(context, st.parts) else st.uri?.let { share(context, it) } }
                         ShareTarget(LucideIcons.ExternalLink, "Open") { st.uri?.let { open(context, it, vm.exportGif, vm.exportPhoto) } }
                     }
                 }
@@ -386,6 +449,16 @@ private fun publish(context: Context, file: File): Uri? = runCatching {
     file.delete()
     uri
 }.getOrNull()
+
+/** Shares every part of a split video at once, in order. */
+private fun share(context: Context, parts: List<Uri>) {
+    val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "video/mp4"
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(parts))
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, null))
+}
 
 private fun share(context: Context, uri: Uri) {
     val send = Intent(Intent.ACTION_SEND).apply {

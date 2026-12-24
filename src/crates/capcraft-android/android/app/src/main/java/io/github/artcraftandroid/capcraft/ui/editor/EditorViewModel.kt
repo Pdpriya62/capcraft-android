@@ -3,6 +3,7 @@ package io.github.artcraftandroid.capcraft.ui.editor
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +12,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.capcraft.core.ClipView
+import io.github.artcraftandroid.capcraft.core.FrameFit
 import io.github.artcraftandroid.capcraft.core.MobileSession
 import io.github.artcraftandroid.capcraft.core.RowKind
 import io.github.artcraftandroid.capcraft.core.RowView
@@ -110,6 +112,7 @@ private const val BEATS = "capcraftBeats"
 /** The app's settings file, and the linkage switch in it. */
 private const val SETTINGS = "capcraft-settings"
 private const val LINKAGE_KEY = "linkage"
+private const val SAFE_AREA_KEY = "safe-area"
 
 /** Where the timeline keeps its linkage note (the bridge's `LINKAGE`). */
 private const val LINKAGE_EXTRA = "capcraftLinkage"
@@ -147,6 +150,17 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
         getApplication<Application>().getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).edit().putBoolean(LINKAGE_KEY, on).apply()
         runCatching { io.github.artcraftandroid.capcraft.core.setLinkage(on) }
         message = if (on) "Elements follow the main track" else "Elements stay where they are"
+    }
+
+    /** Whether the preview of a 9:16 frame marks what a Reel's own buttons and caption cover; kept on the phone, never exported. */
+    var safeAreaOn by mutableStateOf(
+        app.getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).getBoolean(SAFE_AREA_KEY, false),
+    )
+        private set
+
+    fun toggleSafeArea() {
+        safeAreaOn = !safeAreaOn
+        getApplication<Application>().getSharedPreferences(SETTINGS, android.content.Context.MODE_PRIVATE).edit().putBoolean(SAFE_AREA_KEY, safeAreaOn).apply()
     }
     var panel: Panel? by mutableStateOf(null)
     var message: String? by mutableStateOf(null)
@@ -588,6 +602,10 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
     var exportFps by mutableStateOf(30)
     /** The bitrate chosen, megabits a second, or null for the one suggested for the video. */
     var exportMbps: Int? by mutableStateOf(null)
+    /** The longest a part of the exported video may be, seconds, or 0 to leave it whole. */
+    var exportSplit by mutableIntStateOf(0)
+    /** The export makes three videos, 9:16, 1:1 and 16:9, instead of one in the project's own shape. */
+    var exportShapes by mutableStateOf(false)
     /** The export settings sheet is down. */
     var exportSheet by mutableStateOf(false)
     /** The export makes a GIF rather than a video. */
@@ -900,12 +918,23 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
             return ((w * scale).toInt() / 2 * 2) to ((h * scale).toInt() / 2 * 2)
         }
 
-    /** Every picture on the main track scaled to fill the frame (cropping), or back to fitting it. */
-    fun fillAll(fill: Boolean) {
-        val main = timeline?.rows?.firstOrNull { it.kind == RowKind.MAIN } ?: return
-        val batch = org.json.JSONArray()
-        main.clips.forEach { c -> batch.put(JSONObject().put("op", "setClipTransform").put("clipId", c.id).put("scale", if (fill) 1.0 else 1.0)) }
-        edit { applyBatch(batch.toString()) }
+    /** Fit or Fill as last chosen: what a new frame is given while the pictures, the frame's own shape, say neither. */
+    var fillChosen by mutableStateOf(false)
+        private set
+
+    /** Whether the main track's pictures cover the frame (true) or sit whole in it (false); null when they do neither alike. */
+    val fills: Boolean?
+        get() = when (runCatching { session?.framing() }.getOrNull()) {
+            FrameFit.FILL -> true
+            FrameFit.FIT -> false
+            FrameFit.SAME -> fillChosen
+            else -> null
+        }
+
+    /** The frame set to [w] by [h] and the main track's pictures sized to it, covering it or whole in it, as one undo step. */
+    fun setFraming(w: Int, h: Int, fill: Boolean) {
+        fillChosen = fill
+        edit { setFraming(w.toUInt(), h.toUInt(), fill) }
     }
 
     // the captions as SubRip, between being written and the user saying where they go

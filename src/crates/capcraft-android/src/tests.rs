@@ -1698,3 +1698,71 @@ fn a_drag_shows_what_the_playhead_at_rest_will() {
         delete_project(made.path).expect("deleted");
     }
 }
+
+/// A grey PNG `width` by `height` in the scratch folder: a picture to import
+/// where no test media is given.
+fn still(name: &str, width: u32, height: u32) -> String {
+    let path = std::env::temp_dir().join(format!("capcraft-{}-{name}.png", std::process::id()));
+    let file = std::fs::File::create(&path).expect("a file");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .expect("a header")
+        .write_image_data(&vec![128; (width * height * 3) as usize])
+        .expect("written");
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn wide_pictures_fill_a_tall_frame_in_one_step() {
+    use crate::framing::FrameFit;
+    start();
+    let made = create_project("Framing".to_owned(), 1080, 1920, 30).expect("made");
+    let session = MobileSession::open(made.path.clone()).expect("opens");
+    assert_eq!(session.framing().expect("read"), FrameFit::Empty);
+    let wide = session.import(still("wide", 1280, 720)).expect("imports");
+    let square = session.import(still("square", 600, 600)).expect("imports");
+    let view = session
+        .add_to_main(vec![wide.id, square.id], 0)
+        .expect("placed");
+    let wide_frame = (view.width, view.height);
+    let scale = |view: &crate::session::TimelineView, at: usize| {
+        let json: serde_json::Value =
+            serde_json::from_str(&view.rows[0].clips[at].json).expect("parses");
+        json["scale"].as_f64().unwrap_or(1.0)
+    };
+
+    let view = session.set_framing(1080, 1920, true).expect("filled");
+    assert_eq!((view.width, view.height), (1080, 1920));
+    // 16:9 covers 9:16 at 16/9 over 9/16 of its fitted size, a square at 16/9
+    assert!((scale(&view, 0) - (16.0f64 / 9.0).powi(2)).abs() < 1e-3);
+    assert!((scale(&view, 1) - 16.0 / 9.0).abs() < 1e-3);
+    assert_eq!(session.framing().expect("read"), FrameFit::Fill);
+
+    // the frame and both pictures go back together
+    let view = session.undo();
+    assert_eq!((view.width, view.height), wide_frame);
+    assert!((scale(&view, 0) - 1.0).abs() < 1e-6);
+    assert!((scale(&view, 1) - 1.0).abs() < 1e-6);
+
+    let view = session.set_framing(1080, 1920, false).expect("fitted");
+    assert!((scale(&view, 0) - 1.0).abs() < 1e-6);
+    assert_eq!(session.framing().expect("read"), FrameFit::Fit);
+
+    // a picture that moves by keyframes keeps its own scale
+    let id = view.rows[0].clips[0].id.clone();
+    session
+        .apply(
+            format!(
+                r#"{{"op":"setClipKey","clipId":"{id}","property":"offsetX","at":0.0,"value":0.2}}"#
+            ),
+            None,
+        )
+        .expect("keyed");
+    let view = session.set_framing(1080, 1920, true).expect("filled");
+    assert!((scale(&view, 0) - 1.0).abs() < 1e-6);
+    assert!((scale(&view, 1) - 16.0 / 9.0).abs() < 1e-3);
+    delete_project(made.path).expect("deleted");
+}

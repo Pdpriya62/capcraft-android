@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -33,6 +34,14 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+/** The share of a 9:16 frame's top, bottom and sides to keep clear of titles: what Meta's ads guide asks of a Reel. */
+private const val SAFE_TOP = 0.14f
+private const val SAFE_BOTTOM = 0.35f
+private const val SAFE_SIDE = 0.06f
+
+/** Whether a [w] by [h] frame is a Reel's shape, 9:16. */
+internal fun isReelFrame(w: Int, h: Int): Boolean = h > 0 && abs(w.toFloat() / h - 9f / 16f) < 0.005f
 
 /** A box's four corners in the preview's pixels, rotated about its centre. */
 private fun corners(b: ClipBox, w: Float, h: Float): List<Offset> {
@@ -264,6 +273,16 @@ fun PreviewOverlay(vm: EditorViewModel, modifier: Modifier) {
                 }
             },
     ) {
+        if (vm.safeAreaOn && vm.timeline?.let { isReelFrame(it.width.toInt(), it.height.toInt()) } == true) {
+            // what a Reel's own buttons and caption cover is dimmed, and the rest outlined
+            val area = androidx.compose.ui.geometry.Rect(
+                size.width * SAFE_SIDE, size.height * SAFE_TOP, size.width * (1 - SAFE_SIDE), size.height * (1 - SAFE_BOTTOM),
+            )
+            clipRect(area.left, area.top, area.right, area.bottom, androidx.compose.ui.graphics.ClipOp.Difference) {
+                drawRect(Color(0x59000000))
+            }
+            drawRect(Color(0xB3FFFFFF), area.topLeft, area.size, style = Stroke(1.dp.toPx()))
+        }
         // the middle lines a dragged picture is held on
         val (upright, level) = guides
         if (upright) drawLine(Palette.Accent, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 1.dp.toPx())
