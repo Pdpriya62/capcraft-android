@@ -690,6 +690,24 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
         message = if (had) "$name off" else "$name on"
     }
 
+    /** Turns [clip] down while somebody talks in the other clips, or takes its volume keys off when it has any. */
+    fun toggleLowered(clip: ClipView) {
+        val keys = clipJson(clip.id)?.optJSONArray("keys")
+        val had = keys != null && (0 until keys.length()).any { keys.getJSONObject(it).optString("property") == "volume" }
+        val s = session ?: return
+        viewModelScope.launch {
+            // hearing out a long video takes a while, and the next command would wait on it unseen
+            if (!had) busy = "Listening for speech"
+            val result = withContext(Threads.commands) { runCatching { s.lowerUnderSpeech(clip.id, !had) } }
+            busy = null
+            result.onSuccess {
+                timeline = it
+                scheduleSave()
+                message = if (had) "Volume keyframes removed" else "Lowered under speech. Tap again to undo it"
+            }.onFailure { fail(it) }
+        }
+    }
+
     /** The clip as the engine holds it. */
     fun clipJson(id: String): JSONObject? = clip(id)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
 
