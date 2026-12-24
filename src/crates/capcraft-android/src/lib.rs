@@ -53,6 +53,7 @@ pub mod loudness;
 pub mod motionblur;
 pub mod pauses;
 pub mod playback;
+pub mod projectfile;
 pub mod reframe;
 mod scrubs;
 pub mod session;

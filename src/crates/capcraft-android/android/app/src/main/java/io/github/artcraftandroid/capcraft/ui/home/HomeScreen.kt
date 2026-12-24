@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +77,7 @@ import io.github.artcraftandroid.capcraft.core.deleteProject
 import io.github.artcraftandroid.capcraft.core.listTrash
 import io.github.artcraftandroid.capcraft.core.restoreProject
 import io.github.artcraftandroid.capcraft.core.trashProject
+import io.github.artcraftandroid.capcraft.engine.ProjectFile
 import io.github.artcraftandroid.capcraft.core.duplicateProject
 import io.github.artcraftandroid.capcraft.core.listProjects
 import io.github.artcraftandroid.capcraft.core.renameProject
@@ -338,6 +340,40 @@ fun HomeScreen(
         }
     }
 
+    // a project saved to a file, and one opened from it; `carrying` says what is going on while it does
+    var carrying by remember { mutableStateOf<String?>(null) }
+    var saving by rememberSaveable { mutableStateOf<String?>(null) }
+    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ProjectFile.MIME)) { uri ->
+        val folder = saving
+        saving = null
+        if (uri != null && folder != null) scope.launch {
+            carrying = "Saving the project…"
+            runCatching {
+                withContext(Threads.commands) {
+                    var shown = -1
+                    ProjectFile.pack(homeContext, folder, uri) { part ->
+                        val percent = (part * 100).toInt()
+                        if (percent != shown) {
+                            shown = percent
+                            scope.launch { if (carrying != null) carrying = "Saving the project… $percent%" }
+                        }
+                    }
+                }
+            }.onSuccess { message = "Project saved" }.onFailure { message = it.userMessage }
+            carrying = null
+        }
+    }
+    val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            carrying = "Opening the project…"
+            runCatching { withContext(Threads.commands) { ProjectFile.unpack(homeContext, uri) } }
+                .onSuccess { message = "Project added" }
+                .onFailure { message = it.userMessage }
+            carrying = null
+            refresh++
+        }
+    }
+
     androidx.activity.compose.BackHandler(enabled = tab != 0 || managing != null || searching) {
         when {
             managing != null -> managing = null
@@ -395,6 +431,8 @@ fun HomeScreen(
                         showingTrash = showingTrash,
                         onShowTrash = { showingTrash = it; managing = null },
                         onTrashMenu = { trashMenu = it },
+                        // file apps differ on what type a zip has
+                        onImport = { openFile.launch(arrayOf(ProjectFile.MIME, "application/x-zip-compressed", "application/octet-stream")) },
                     )
                     else -> MeTab(onLicences = { licences = true }, onAbout = { about = true }, onCleared = { message = it })
                 }
@@ -464,6 +502,11 @@ fun HomeScreen(
                         refresh++
                     }
                 },
+                onSave = {
+                    menuFor = null
+                    saving = p.path
+                    runCatching { saveFile.launch(ProjectFile.nameFor(p)) }.onFailure { message = "There is no app to choose a place with" }
+                },
                 onDelete = { menuFor = null; deleting = p },
             )
         }
@@ -524,6 +567,16 @@ fun HomeScreen(
         }
         if (about) AboutScreen(onBack = { about = false })
         if (licences) LicencesScreen(onBack = { licences = false })
+        carrying?.let { what ->
+            // nothing else is touched meanwhile: the project being packed must not change
+            Box(
+                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
+                    .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {},
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(what, style = ink(15f), modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Home.Sheet).padding(horizontal = 24.dp, vertical = 18.dp))
+            }
+        }
         Toast(message) { message = null }
     }
 }
@@ -750,6 +803,7 @@ private fun ProjectsTab(
     showingTrash: Boolean,
     onShowTrash: (Boolean) -> Unit,
     onTrashMenu: (ProjectSummary) -> Unit,
+    onImport: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     // All, Video and Photo, as the reference's chips sort its projects
@@ -793,6 +847,9 @@ private fun ProjectsTab(
                     )
                 } else {
                     Text("Projects", style = ink(22f, FontWeight.Bold), modifier = Modifier.weight(1f))
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).clickable(onClick = onImport), contentAlignment = Alignment.Center) {
+                        Glyph(LucideIcons.Download, Home.Ink, size = 24.dp, description = "Open a project file")
+                    }
                     Box(Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).clickable { onSearching(true) }, contentAlignment = Alignment.Center) {
                         Glyph(LucideIcons.Search, Home.Ink, size = 24.dp, description = "Search projects")
                     }
@@ -1252,7 +1309,7 @@ private fun TrashSheet(p: ProjectSummary, onDismiss: () -> Unit, onRestore: () -
 
 /** A project's menu: its cover and name at the top, then one row an action. */
 @Composable
-private fun ProjectSheet(p: ProjectSummary, onDismiss: () -> Unit, onRename: () -> Unit, onDuplicate: () -> Unit, onDelete: () -> Unit) {
+private fun ProjectSheet(p: ProjectSummary, onDismiss: () -> Unit, onRename: () -> Unit, onDuplicate: () -> Unit, onSave: () -> Unit, onDelete: () -> Unit) {
     val cover = rememberCover(p)
     Scrim(onDismiss, Alignment.BottomCenter) {
         Column(
@@ -1274,6 +1331,7 @@ private fun ProjectSheet(p: ProjectSummary, onDismiss: () -> Unit, onRename: () 
             Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp).height(1.dp).background(Home.Hairline))
             SheetRow(LucideIcons.Pencil, "Rename", onRename)
             SheetRow(LucideIcons.Copy, "Duplicate", onDuplicate)
+            SheetRow(LucideIcons.Upload, "Save to a file", onSave)
             SheetRow(LucideIcons.Trash2, "Delete", onDelete)
         }
     }
