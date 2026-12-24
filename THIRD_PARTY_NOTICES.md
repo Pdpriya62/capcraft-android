@@ -26,6 +26,12 @@ originate at https://huggingface.co/ggerganov/whisper.cpp (MIT); Concat
 mirrors them and downloads them on demand from that mirror, and never
 bundles them. See "The model mirror" below.
 
+The Hinglish caption model is Whisper-Hindi2Hinglish-Swift by Oriserve
+(https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Swift, Apache-2.0),
+in whisper.cpp's format as published at
+https://huggingface.co/anish2305/airnote-hinglish-stt-ggml (Apache-2.0),
+downloaded on demand.
+
 The one model Concat does bundle is Silero VAD v6.2.0 in whisper.cpp's
 format (`ggml-silero-v6.2.0.bin`, from https://huggingface.co/ggml-org/whisper-vad,
 MIT; Silero VAD itself is MIT, https://github.com/snakers4/silero-vad,
