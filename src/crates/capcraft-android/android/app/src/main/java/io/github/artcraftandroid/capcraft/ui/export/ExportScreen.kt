@@ -60,6 +60,7 @@ import io.github.artcraftandroid.capcraft.core.startGifExport
 import io.github.artcraftandroid.capcraft.engine.ExportService
 import io.github.artcraftandroid.capcraft.engine.Threads
 import io.github.artcraftandroid.capcraft.engine.intoBitmap
+import io.github.artcraftandroid.capcraft.engine.splitVideo
 import io.github.artcraftandroid.capcraft.engine.userMessage
 import io.github.artcraftandroid.capcraft.ui.Glyph
 import io.github.artcraftandroid.capcraft.ui.LucideIcons
@@ -80,7 +81,8 @@ import kotlinx.coroutines.withContext
 
 private sealed interface Stage {
     data class Running(val fraction: Float) : Stage
-    data class Done(val uri: Uri?) : Stage
+    /** Saved: [parts] holds every file when the video was split, in order, [uri] being the first. */
+    data class Done(val uri: Uri?, val parts: List<Uri> = emptyList()) : Stage
     data class Failed(val message: String) : Stage
 }
 
@@ -142,6 +144,7 @@ fun ExportScreen(vm: EditorViewModel, onClose: () -> Unit, onHome: () -> Unit) {
         val size = exportSize(t.width, t.height, res.toUInt())
         val kbps = exportKbps(vm, size[0].toInt(), size[1].toInt())
         val gif = vm.exportGif
+        val longest = vm.exportSplit
         val name = "CapCraft_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + if (gif) ".gif" else ".mp4"
         val out = withContext(Threads.commands) { exportPath(name) }
         val appContext = context.applicationContext
@@ -153,9 +156,21 @@ fun ExportScreen(vm: EditorViewModel, onClose: () -> Unit, onHome: () -> Unit) {
 
             override fun onDone(path: String) {
                 scope.launch {
-                    val uri = withContext(Dispatchers.IO) { if (gif) publishGif(appContext, File(path)) else publish(appContext, File(path)) }
+                    val saved = withContext(Dispatchers.IO) {
+                        when {
+                            gif -> listOfNotNull(publishGif(appContext, File(path)))
+                            longest > 0 -> {
+                                // a video that can't be split is still a finished video
+                                val files = runCatching { splitVideo(File(path), longest) }
+                                    .onFailure { android.util.Log.w("CapCraft", "the video stays whole", it) }
+                                    .getOrDefault(listOf(File(path)))
+                                files.mapNotNull { publish(appContext, it) }
+                            }
+                            else -> listOfNotNull(publish(appContext, File(path)))
+                        }
+                    }
                     ExportService.finish(appContext, if (gif) "Saved to Pictures" else "Saved to your device")
-                    stage = Stage.Done(uri)
+                    stage = Stage.Done(saved.firstOrNull(), saved)
                 }
             }
 
@@ -276,11 +291,12 @@ fun ExportScreen(vm: EditorViewModel, onClose: () -> Unit, onHome: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Glyph(LucideIcons.CircleCheck, Palette.Accent, size = 20.dp)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (vm.exportGif || vm.exportPhoto) "Saved to Pictures" else "Saved to your device", style = Type.BodyStrong.copy(fontSize = 16.sp))
+                        val saved = if (vm.exportGif || vm.exportPhoto) "Saved to Pictures" else "Saved to your device"
+                        Text(if (st.parts.size > 1) "$saved in ${st.parts.size} parts" else saved, style = Type.BodyStrong.copy(fontSize = 16.sp))
                     }
                     Spacer(Modifier.height(26.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                        ShareTarget(LucideIcons.Share2, "Share") { st.uri?.let { share(context, it) } }
+                        ShareTarget(LucideIcons.Share2, "Share") { if (st.parts.size > 1) share(context, st.parts) else st.uri?.let { share(context, it) } }
                         ShareTarget(LucideIcons.ExternalLink, "Open") { st.uri?.let { open(context, it, vm.exportGif, vm.exportPhoto) } }
                     }
                 }
@@ -386,6 +402,16 @@ private fun publish(context: Context, file: File): Uri? = runCatching {
     file.delete()
     uri
 }.getOrNull()
+
+/** Shares every part of a split video at once, in order. */
+private fun share(context: Context, parts: List<Uri>) {
+    val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "video/mp4"
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(parts))
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(send, null))
+}
 
 private fun share(context: Context, uri: Uri) {
     val send = Intent(Intent.ACTION_SEND).apply {

@@ -3,6 +3,7 @@ package io.github.artcraftandroid.capcraft.ui.editor
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -588,6 +589,8 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
     var exportFps by mutableStateOf(30)
     /** The bitrate chosen, megabits a second, or null for the one suggested for the video. */
     var exportMbps: Int? by mutableStateOf(null)
+    /** The longest a part of the exported video may be, seconds, or 0 to leave it whole. */
+    var exportSplit by mutableIntStateOf(0)
     /** The export settings sheet is down. */
     var exportSheet by mutableStateOf(false)
     /** The export makes a GIF rather than a video. */

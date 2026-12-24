@@ -52,6 +52,8 @@ private val RESOLUTION_LABELS = listOf("480p", "720p", "1080p", "2k", "4k")
 private val FRAME_RATES = listOf(24, 25, 30, 50, 60)
 /** The bitrate stops, megabits a second. */
 private val MBPS = listOf(5, 10, 20, 50, 100)
+/** How long a part may be when the video is split, seconds; the first leaves it whole. */
+private val PARTS = listOf(0, 30, 60, 90)
 private val GIF_SIZES = listOf(240, 320, 480)
 private val GIF_RATES = listOf(8, 10, 15)
 
@@ -155,6 +157,11 @@ fun ExportSheet(vm: EditorViewModel, onExport: () -> Unit) {
                 val chosen = positionToMbps(it)
                 // the suggestion is sticky, so it can be found again
                 vm.exportMbps = if (abs(chosen - suggested) <= max(1, suggested / 10)) null else chosen
+            }
+            // WhatsApp Status and the like take short videos, and how short has changed over time
+            val split = PARTS.indexOf(vm.exportSplit).coerceAtLeast(0)
+            SettingSlider("Split into parts", "For WhatsApp Status", PARTS.map { if (it == 0) "Off" else "${it}s" }, split.toFloat()) {
+                vm.exportSplit = PARTS[it.roundToInt().coerceIn(0, PARTS.size - 1)]
             }
             Divider()
             val kbps = exportKbps(vm, dims[0].toInt(), dims[1].toInt())
