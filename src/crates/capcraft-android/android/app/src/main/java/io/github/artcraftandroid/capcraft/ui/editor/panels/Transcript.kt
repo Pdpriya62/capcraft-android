@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.capcraft.core.SpeechListener
@@ -150,10 +152,15 @@ fun TranscriptPanel(vm: EditorViewModel) {
         }
     }
 
+    // the words of a line picked to be cut
+    var picked by remember { mutableStateOf(setOf<TranscriptWord>()) }
+
     /** Takes [words] out of the video, as one undo step; the lines after them come forward to match. */
     fun cut(words: List<TranscriptWord>) {
         val all = vm.transcript ?: return
         if (words.isEmpty()) return
+        // a cut moves the words after it, so what else was picked no longer names them
+        picked = emptySet()
         vm.edit {
             val done = cutWords(words, all)
             scope.launch(Dispatchers.Main) { vm.transcript = done.lines }
@@ -181,6 +188,12 @@ fun TranscriptPanel(vm: EditorViewModel) {
                     modifier = Modifier.clickable(enabled = going.isNotEmpty()) { cut(going); reviewing = false }.padding(8.dp),
                 )
             }
+        } else if (picked.isNotEmpty() && job == null) {
+            Text(
+                if (picked.size == 1) "Cut 1 word" else "Cut ${picked.size} words",
+                style = Type.Small.copy(color = Palette.Accent),
+                modifier = Modifier.clickable { cut(picked.toList()) }.padding(8.dp),
+            )
         } else if (lines != null && job == null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -212,7 +225,7 @@ fun TranscriptPanel(vm: EditorViewModel) {
                 Glyph(LucideIcons.FileText, Palette.DockText, size = 34.dp)
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    "Turn what is said into text, then cut the video by deleting its lines.",
+                    "Turn what is said into text, then cut the video by deleting its lines or single words.",
                     style = Type.Body.copy(color = Palette.Text, textAlign = TextAlign.Center),
                 )
                 Spacer(Modifier.height(22.dp))
@@ -268,6 +281,7 @@ fun TranscriptPanel(vm: EditorViewModel) {
                             "Remove pauses",
                             style = Type.Small.copy(color = Palette.Accent),
                             modifier = Modifier.clickable {
+                                picked = emptySet()
                                 vm.edit {
                                     val done = removePauses(400_000, lines)
                                     scope.launch(Dispatchers.Main) { vm.transcript = done.lines }
@@ -300,11 +314,27 @@ fun TranscriptPanel(vm: EditorViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(clock(line.startUs), style = Type.Small.copy(fontSize = 12.sp, color = Palette.TextSecondary), modifier = Modifier.width(46.dp))
-                        Text(
-                            line.text,
-                            style = Type.Body.copy(fontSize = 15.sp, color = if (now) Palette.Accent else Palette.Text),
-                            modifier = Modifier.weight(1f),
-                        )
+                        // the line under the playhead comes apart into its words, to pick those to cut
+                        if (now || line.words.any { it in picked }) {
+                            FlowRow(Modifier.weight(1f)) {
+                                line.words.forEach { word ->
+                                    val going = word in picked
+                                    Text(
+                                        word.text,
+                                        style = Type.Body.copy(
+                                            fontSize = 15.sp,
+                                            color = if (going) Palette.TextSecondary else Palette.Accent,
+                                            textDecoration = if (going) TextDecoration.LineThrough else null,
+                                        ),
+                                        modifier = Modifier.clip(RoundedCornerShape(4.dp))
+                                            .clickable { picked = if (going) picked - word else picked + word }
+                                            .padding(horizontal = 3.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(line.text, style = Type.Body.copy(fontSize = 15.sp, color = Palette.Text), modifier = Modifier.weight(1f))
+                        }
                         Box(
                             Modifier.size(38.dp).clip(CircleShape).clickable { cut(line.words) },
                             contentAlignment = Alignment.Center,
