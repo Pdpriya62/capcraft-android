@@ -1940,7 +1940,7 @@ pub(crate) fn monitor_clips(session: &Session, settings: &DocumentSettings) -> V
 
 /// A frame for a picture `width` by `height`: its shape, 1080 on the short
 /// side at most, even sides.
-fn fit_frame(width: u32, height: u32) -> (u32, u32) {
+pub(crate) fn fit_frame(width: u32, height: u32) -> (u32, u32) {
     let short = width.min(height).max(1);
     if short <= 1080 {
         return (even(width), even(height));

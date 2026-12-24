@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.artcraftandroid.capcraft.core.MobileSession
 import io.github.artcraftandroid.capcraft.core.ProjectSummary
 import io.github.artcraftandroid.capcraft.core.createProject
 import io.github.artcraftandroid.capcraft.core.deleteProject
@@ -77,8 +78,13 @@ import io.github.artcraftandroid.capcraft.core.listTrash
 import io.github.artcraftandroid.capcraft.core.restoreProject
 import io.github.artcraftandroid.capcraft.core.trashProject
 import io.github.artcraftandroid.capcraft.core.duplicateProject
+import io.github.artcraftandroid.capcraft.core.fetchTemplate
 import io.github.artcraftandroid.capcraft.core.listProjects
+import io.github.artcraftandroid.capcraft.core.mediaFolder
 import io.github.artcraftandroid.capcraft.core.renameProject
+import io.github.artcraftandroid.capcraft.core.shotLengths
+import io.github.artcraftandroid.capcraft.engine.Media
+import io.github.artcraftandroid.capcraft.engine.QrCode
 import io.github.artcraftandroid.capcraft.engine.Threads
 import io.github.artcraftandroid.capcraft.engine.clock
 import io.github.artcraftandroid.capcraft.engine.userMessage
@@ -194,6 +200,7 @@ private val SHORTCUTS = listOf(
     Shortcut("removebg", "Remove background", LucideIcons.UserRoundX, videoOnly = false),
     Shortcut("speed", "Adjust speed", LucideIcons.Gauge),
     Shortcut("audiotools", "Audio tools", LucideIcons.AudioLines),
+    Shortcut("templates", "Templates", LucideIcons.LayoutTemplate),
 )
 
 /** Photo tools' list: each a tool, with what it does in a line. */
@@ -201,6 +208,13 @@ private val PHOTO_TOOLS = listOf(
     Triple("collage", "Collage", "Lay two to nine photos or videos out together."),
     Triple("lighting", "Smart lighting", "Brighten a dark photo in one tap."),
     Triple("framecapture", "Frame capture", "Keep a still from a video as a photo."),
+)
+
+/** Templates' list: where the video to cut like comes from. */
+private val TEMPLATE_TOOLS = listOf(
+    Triple("likevideo", "From a video", "Cut your clips like a video on your phone, with its sound."),
+    Triple("scancode", "Scan a VN code", "Take a photo of a template's code."),
+    Triple("codepicture", "VN code from a picture", "Use a code you saved or took a screenshot of."),
 )
 
 /** Audio tools' list: each a tool the picked video opens on, with what it does in a line. */
@@ -319,6 +333,7 @@ fun HomeScreen(
 
     var audioTools by remember { mutableStateOf(false) }
     var photoTools by remember { mutableStateOf(false) }
+    var templateTools by remember { mutableStateOf(false) }
     // Shoot and record: the phone's camera records into our cache, and what it records starts a project
     val homeContext = LocalContext.current
     var capture by remember { mutableStateOf<Uri?>(null) }
@@ -335,6 +350,74 @@ fun HomeScreen(
         runCatching { camera.launch(uri) }.onFailure {
             capture = null
             message = "There is no camera app to record with"
+        }
+    }
+
+    /**
+     * A project cut like the video [sample] puts in the folder it is given: its shots found, then the
+     * clips picked for them put in, its sound under them.
+     */
+    fun cutLike(sample: suspend (java.io.File) -> java.io.File) {
+        scope.launch {
+            message = "Finding the cuts"
+            val folder = java.io.File(homeContext.cacheDir, "template")
+            runCatching {
+                withContext(Threads.commands) {
+                    // what an earlier one left
+                    folder.deleteRecursively()
+                    java.io.File(mediaFolder(folder.path)).mkdirs()
+                    val video = sample(folder)
+                    video to shotLengths(video.absolutePath)
+                }
+            }.onFailure { message = it.userMessage }.onSuccess { (video, shots) ->
+                message = if (shots.size == 1) "1 shot. Pick a clip for it" else "${shots.size} shots. Pick clips for them, in order"
+                io.github.artcraftandroid.capcraft.ui.common.MediaPick.open(io.github.artcraftandroid.capcraft.ui.common.MediaKinds.BOTH, multiple = true, onCancel = {}) { uris ->
+                    scope.launch {
+                        message = "Making your video"
+                        runCatching {
+                            withContext(Threads.commands) {
+                                val existing = projects ?: runCatching { listProjects() }.getOrDefault(emptyList())
+                                val made = createProject(newProjectName(existing), 1080u, 1920u, 30u)
+                                try {
+                                    val session = MobileSession.open(made.path)
+                                    val own = video.copyTo(java.io.File(mediaFolder(made.path), "template-${video.name}"))
+                                    val clips = uris.map { session.import(Media.importUri(homeContext, made.path, it).absolutePath).id }
+                                    session.fillLike(own.absolutePath, shots, clips, true)
+                                    session.save()
+                                } catch (e: Exception) {
+                                    // half a project is no use to anyone
+                                    runCatching { deleteProject(made.path) }
+                                    throw e
+                                }
+                                made.path
+                            }
+                        }.onSuccess { edit(it, emptyList(), null) }.onFailure { message = it.userMessage }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The template the code in the picture at [uri] names. */
+    fun fromCode(uri: Uri) = cutLike { folder ->
+        val code = QrCode.read(homeContext, uri) ?: error("There is no code in that picture.")
+        java.io.File(fetchTemplate(code, folder.path))
+    }
+
+    var codePhoto by remember { mutableStateOf<Uri?>(null) }
+    val codeCamera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val uri = codePhoto
+        codePhoto = null
+        if (taken && uri != null) fromCode(uri)
+    }
+    fun scanCode() {
+        val folder = java.io.File(homeContext.cacheDir, "captures").apply { mkdirs() }
+        val file = java.io.File(folder, "code.jpg")
+        val uri = androidx.core.content.FileProvider.getUriForFile(homeContext, homeContext.packageName + ".files", file)
+        codePhoto = uri
+        runCatching { codeCamera.launch(uri) }.onFailure {
+            codePhoto = null
+            message = "There is no camera app to scan with"
         }
     }
 
@@ -375,6 +458,7 @@ fun HomeScreen(
                                 "camera" -> shoot()
                                 "audiotools" -> audioTools = true
                                 "phototools" -> photoTools = true
+                                "templates" -> templateTools = true
                                 else -> shortcut(it.id, it.videoOnly)
                             }
                         },
@@ -419,6 +503,20 @@ fun HomeScreen(
             ToolsSheet("Audio tools", AUDIO_TOOLS, onClose = { audioTools = false }) { id ->
                 audioTools = false
                 shortcut(id, videoOnly = true)
+            }
+        }
+        if (templateTools) {
+            ToolsSheet("Templates", TEMPLATE_TOOLS, onClose = { templateTools = false }) { id ->
+                templateTools = false
+                val kinds = io.github.artcraftandroid.capcraft.ui.common.MediaKinds.VIDEO
+                val pictures = io.github.artcraftandroid.capcraft.ui.common.MediaKinds.IMAGE
+                when (id) {
+                    "scancode" -> scanCode()
+                    "codepicture" -> io.github.artcraftandroid.capcraft.ui.common.MediaPick.open(pictures, multiple = false, onCancel = {}) { fromCode(it.first()) }
+                    else -> io.github.artcraftandroid.capcraft.ui.common.MediaPick.open(kinds, multiple = false, onCancel = {}) { uris ->
+                        cutLike { folder -> Media.importUri(homeContext, folder.path, uris.first()) }
+                    }
+                }
             }
         }
         if (photoTools) {
@@ -639,7 +737,9 @@ private fun ToolsSheet(title: String, tools: List<Triple<String, String, String>
                                 "enhancevoice" -> LucideIcons.MicVocal
                                 "collage" -> LucideIcons.LayoutTemplate
                                 "lighting" -> LucideIcons.Lightbulb
-                                "framecapture" -> LucideIcons.ImagePlay
+                                "framecapture", "likevideo" -> LucideIcons.ImagePlay
+                                "scancode" -> LucideIcons.Camera
+                                "codepicture" -> LucideIcons.Image
                                 else -> LucideIcons.AudioLines
                             },
                             Home.Ink,
