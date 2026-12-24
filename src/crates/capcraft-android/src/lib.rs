@@ -41,6 +41,7 @@ pub mod deflicker;
 pub mod enhance;
 pub mod export;
 pub mod frames;
+pub mod framing;
 pub mod gif;
 pub mod history;
 pub mod lanes;
