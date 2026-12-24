@@ -1698,3 +1698,102 @@ fn a_drag_shows_what_the_playhead_at_rest_will() {
         delete_project(made.path).expect("deleted");
     }
 }
+
+/// A small grey picture on disk, so a test has two files of its own.
+fn picture(name: &str) -> String {
+    let path = std::env::temp_dir().join(format!("capcraft-{}-{name}.bmp", std::process::id()));
+    let (w, h) = (16u32, 16u32);
+    let mut bytes = b"BM".to_vec();
+    for word in [
+        54 + w * h * 3,
+        0,
+        54,
+        40,
+        w,
+        h,
+        1 | (24 << 16),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        bytes.extend(word.to_le_bytes());
+    }
+    bytes.extend(std::iter::repeat_n(128u8, (w * h * 3) as usize));
+    std::fs::write(&path, bytes).expect("written");
+    path.to_string_lossy().into_owned()
+}
+
+#[test]
+fn a_look_is_pasted_without_the_clips_own_placing() {
+    start();
+    let made = create_project("Looks".to_owned(), 1080, 1920, 30).expect("made");
+    let session = MobileSession::open(made.path.clone()).expect("opens");
+    let files = [picture("look-a"), picture("look-b"), picture("look-c")];
+    let ids = files
+        .iter()
+        .map(|file| session.import(file.clone()).expect("imports").id)
+        .collect();
+    let view = session.add_to_main(ids, 0).expect("placed");
+    let clips: Vec<String> = view.rows[0].clips.iter().map(|c| c.id.clone()).collect();
+    let [a, b, c] = &clips[..] else {
+        panic!("three clips: {clips:?}")
+    };
+    let set = |command: serde_json::Value| {
+        session.apply(command.to_string(), None).expect("applied");
+    };
+    set(
+        serde_json::json!({"op": "updateClip", "clipId": a, "patch": {
+        "opacity": 0.5,
+        "blend": "screen",
+        "volume": 0.3,
+        "mask": {"shape": "circle"},
+        "videoEffects": [
+            {"id": "capcraft.straighten", "params": {"angle": 5.0}},
+            {"id": "concat.adjust", "params": {"brightness": 20.0}},
+        ]}}),
+    );
+    set(serde_json::json!({"op": "setClipTransform", "clipId": a, "scale": 1.5}));
+    for property in ["opacity", "scale"] {
+        set(
+            serde_json::json!({"op": "setClipKey", "clipId": a, "property": property, "at": 0.5, "value": 0.7}),
+        );
+    }
+    set(
+        serde_json::json!({"op": "updateClip", "clipId": b, "patch": {"videoEffects": [
+        {"id": "capcraft.straighten", "params": {"angle": -3.0}},
+        {"id": "concat.blur", "params": {}},
+        ]}}),
+    );
+    let of = |view: &crate::session::TimelineView, id: &str| -> serde_json::Value {
+        let clip = view.rows[0].clips.iter().find(|c| c.id == id);
+        serde_json::from_str(&clip.expect("there").json).expect("parses")
+    };
+    let view = session
+        .paste_look(a.clone(), vec![a.clone(), b.clone()])
+        .expect("pasted");
+    let (from, to) = (of(&view, a), of(&view, b));
+    for field in ["opacity", "blend", "mask"] {
+        assert!(!from[field].is_null(), "{field} was set");
+        assert_eq!(from[field], to[field], "{field}");
+    }
+    let effects = to["videoEffects"].as_array().expect("a chain");
+    assert_eq!(effects.len(), 2, "{effects:?}");
+    assert_eq!(effects[0]["params"]["angle"], -3.0, "its own turn");
+    assert_eq!(effects[1], from["videoEffects"][1]);
+    let keys = to["keys"].as_array().expect("keys");
+    assert_eq!(keys.len(), 1, "opacity's alone: {keys:?}");
+    assert_eq!(keys[0]["property"], "opacity");
+    assert_eq!(to["scale"], 1.0);
+    assert_eq!(to["volume"], 1.0);
+    assert_eq!(of(&view, c)["opacity"], 1.0, "not asked for");
+    let view = session.undo();
+    assert_eq!(of(&view, b)["opacity"], 1.0, "one undo step");
+    assert!(session.paste_look(a.clone(), vec![a.clone()]).is_err());
+    delete_project(made.path).expect("deleted");
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
+}

@@ -693,6 +693,28 @@ class EditorViewModel(app: Application, val path: String) : AndroidViewModel(app
     /** The clip as the engine holds it. */
     fun clipJson(id: String): JSONObject? = clip(id)?.json?.let { runCatching { JSONObject(it) }.getOrNull() }
 
+    /** The clip whose look was copied, for Paste look; forgotten with the editor. */
+    private var copiedLook: String? by mutableStateOf(null)
+
+    fun copyLook(clip: ClipView) {
+        copiedLook = clip.id
+        message = "Look copied. Select another clip to paste it"
+    }
+
+    /** Whether a look was copied from another clip than [clip], and that clip is still there. */
+    fun lookToPaste(clip: ClipView): Boolean = copiedLook?.let { it != clip.id && clip(it) != null } == true
+
+    /** The videos and photos of the main track. */
+    fun mainPictures(): List<String> =
+        timeline?.rows?.firstOrNull { it.kind == RowKind.MAIN }?.clips.orEmpty()
+            .filter { it.kind == "video" || it.kind == "image" }.map { it.id }
+
+    /** Gives [ids] the copied look, as one undo step. */
+    fun pasteLook(ids: List<String>) {
+        val from = copiedLook ?: return
+        edit { pasteLook(from, ids) }
+    }
+
     fun toggleMainSound() {
         val main = timeline?.rows?.firstOrNull { it.kind == RowKind.MAIN } ?: return
         command(

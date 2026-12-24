@@ -447,6 +447,12 @@ private fun clipTools(vm: EditorViewModel, clip: ClipView, row: RowKind, pickers
             else add(Tool("tomain", "Maintrack", LucideIcons.Shuffle) { vm.switchToMain(clip) })
             add(Tool("adjust", "Adjust", LucideIcons.Settings2) { vm.panel = Panel.Adjust })
             add(Tool("filters", "Filters", LucideIcons.Blend) { vm.panel = Panel.Packages("filter", Panel.Target.Clip) })
+            // this clip's filters, colour, effects, opacity, blend and mask, to put on others
+            add(Tool("copylook", "Copy look", LucideIcons.Paintbrush) { vm.copyLook(clip) })
+            if (vm.lookToPaste(clip)) {
+                add(Tool("pastelook", "Paste look", LucideIcons.PaintBucket) { vm.pasteLook(listOf(clip.id)) })
+                add(Tool("pastelookall", "Paste to all", LucideIcons.PaintBucket) { vm.pasteLook(vm.mainPictures()) })
+            }
             add(divider("d-look"))
             add(Tool("retouch", "Retouch", LucideIcons.Smile) { vm.panel = Panel.Retouch })
             // a clearer copy, for photos and footage alike
