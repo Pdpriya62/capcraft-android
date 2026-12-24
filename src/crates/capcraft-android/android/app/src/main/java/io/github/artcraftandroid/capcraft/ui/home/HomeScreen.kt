@@ -181,13 +181,15 @@ private class Shortcut(val id: String, val label: String, val icon: ImageVector,
 
 /**
  * The home tools, in the order the reference lists the ones that work on the phone alone. Shoot and
- * record hands over to the phone's camera; Audio tools opens a list of its own.
+ * record hands over to the phone's camera, Teleprompter films in the app with a script beside the
+ * lens; Audio tools opens a list of its own.
  */
 private val SHORTCUTS = listOf(
     Shortcut("autocut", "AutoCut", LucideIcons.Clapperboard, videoOnly = false),
     Shortcut("retouch", "Retouch", LucideIcons.Smile, videoOnly = false),
     Shortcut("phototools", "Photo tools", LucideIcons.Image, videoOnly = false),
     Shortcut("camera", "Shoot and record", LucideIcons.Camera),
+    Shortcut("prompter", "Teleprompter", LucideIcons.ScrollText),
     Shortcut("enhance", "Auto enhance", LucideIcons.WandSparkles, videoOnly = false),
     Shortcut("cover", "Cover maker", LucideIcons.ImagePlay),
     Shortcut("captions", "Auto captions", LucideIcons.Captions),
@@ -338,6 +340,20 @@ fun HomeScreen(
         }
     }
 
+    // since the app films by itself too (Teleprompter), Android wants the camera allowed for this as well
+    val allowCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) shoot() else message = "Allow the camera to shoot a video"
+    }
+    fun shootAllowed() {
+        val camera = android.Manifest.permission.CAMERA
+        if (androidx.core.content.ContextCompat.checkSelfPermission(homeContext, camera) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            shoot()
+        } else {
+            allowCamera.launch(camera)
+        }
+    }
+    var prompting by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
     androidx.activity.compose.BackHandler(enabled = tab != 0 || managing != null || searching) {
         when {
             managing != null -> managing = null
@@ -372,7 +388,8 @@ fun HomeScreen(
                         },
                         onShortcut = {
                             when (it.id) {
-                                "camera" -> shoot()
+                                "camera" -> shootAllowed()
+                                "prompter" -> prompting = true
                                 "audiotools" -> audioTools = true
                                 "phototools" -> photoTools = true
                                 else -> shortcut(it.id, it.videoOnly)
@@ -520,6 +537,12 @@ fun HomeScreen(
                         .onFailure { message = it.userMessage }
                     refresh++
                 }
+            }
+        }
+        if (prompting) {
+            PrompterCamera(onClose = { prompting = false }) { filmed ->
+                prompting = false
+                startProject(listOf(filmed), null)
             }
         }
         if (about) AboutScreen(onBack = { about = false })

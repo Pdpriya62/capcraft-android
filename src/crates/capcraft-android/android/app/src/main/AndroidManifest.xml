@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- voice-overs -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- filming under the teleprompter; a phone without a camera can still install the app -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- the media picker's grid of the phone's videos and photos, and files other apps open with
          CapCraft by path; refused, the system's picker is used instead -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
