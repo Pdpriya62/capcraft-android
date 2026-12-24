@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.artcraftandroid.capcraft.core.MobileSession
 import io.github.artcraftandroid.capcraft.core.ProjectSummary
 import io.github.artcraftandroid.capcraft.core.createProject
 import io.github.artcraftandroid.capcraft.core.deleteProject
@@ -79,6 +80,7 @@ import io.github.artcraftandroid.capcraft.core.trashProject
 import io.github.artcraftandroid.capcraft.core.duplicateProject
 import io.github.artcraftandroid.capcraft.core.listProjects
 import io.github.artcraftandroid.capcraft.core.renameProject
+import io.github.artcraftandroid.capcraft.engine.Media
 import io.github.artcraftandroid.capcraft.engine.Threads
 import io.github.artcraftandroid.capcraft.engine.clock
 import io.github.artcraftandroid.capcraft.engine.userMessage
@@ -321,6 +323,42 @@ fun HomeScreen(
     var photoTools by remember { mutableStateOf(false) }
     // Shoot and record: the phone's camera records into our cache, and what it records starts a project
     val homeContext = LocalContext.current
+
+    /**
+     * A copy of [p] with the videos and photos of its main track changed, in order, for ones picked now.
+     * The cuts, effects, titles and music stay; with fewer picked than there are, the rest stay too, and a
+     * video shorter than its place makes the place shorter.
+     */
+    fun asTemplate(p: ProjectSummary) {
+        message = "Pick the new clips in order"
+        io.github.artcraftandroid.capcraft.ui.common.MediaPick.open(io.github.artcraftandroid.capcraft.ui.common.MediaKinds.BOTH, multiple = true) { uris ->
+            scope.launch {
+                message = "Making the copy"
+                runCatching {
+                    withContext(Threads.commands) {
+                        val copy = duplicateProject(p.path, p.name)
+                        try {
+                            val session = MobileSession.open(copy.path)
+                            val clips = session.view().rows.firstOrNull()?.clips.orEmpty().filter { it.kind == "video" || it.kind == "image" }
+                            clips.zip(uris).forEach { (clip, uri) ->
+                                val now = session.replaceMedia(clip.id, Media.importUri(homeContext, copy.path, uri).absolutePath)
+                                    .rows.first().clips.firstOrNull { it.id == clip.id } ?: return@forEach
+                                // a video shorter than its place would stand still on its last frame
+                                val length = (now.mediaDurationUs / now.speed).toLong()
+                                if (now.kind == "video" && length in 1 until now.durationUs) session.trim(now.id, false, length - now.durationUs)
+                            }
+                            session.save()
+                        } catch (e: Exception) {
+                            // half a copy is no use to anyone
+                            runCatching { deleteProject(copy.path) }
+                            throw e
+                        }
+                        copy.path
+                    }
+                }.onSuccess { edit(it, emptyList(), null) }.onFailure { message = it.userMessage }
+            }
+        }
+    }
     var capture by remember { mutableStateOf<Uri?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { recorded ->
         val uri = capture
@@ -464,6 +502,7 @@ fun HomeScreen(
                         refresh++
                     }
                 },
+                onTemplate = { menuFor = null; asTemplate(p) },
                 onDelete = { menuFor = null; deleting = p },
             )
         }
@@ -1252,7 +1291,7 @@ private fun TrashSheet(p: ProjectSummary, onDismiss: () -> Unit, onRestore: () -
 
 /** A project's menu: its cover and name at the top, then one row an action. */
 @Composable
-private fun ProjectSheet(p: ProjectSummary, onDismiss: () -> Unit, onRename: () -> Unit, onDuplicate: () -> Unit, onDelete: () -> Unit) {
+private fun ProjectSheet(p: ProjectSummary, onDismiss: () -> Unit, onRename: () -> Unit, onDuplicate: () -> Unit, onTemplate: () -> Unit, onDelete: () -> Unit) {
     val cover = rememberCover(p)
     Scrim(onDismiss, Alignment.BottomCenter) {
         Column(
@@ -1274,6 +1313,7 @@ private fun ProjectSheet(p: ProjectSummary, onDismiss: () -> Unit, onRename: () 
             Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp).height(1.dp).background(Home.Hairline))
             SheetRow(LucideIcons.Pencil, "Rename", onRename)
             SheetRow(LucideIcons.Copy, "Duplicate", onDuplicate)
+            SheetRow(LucideIcons.LayoutTemplate, "Use as template", onTemplate)
             SheetRow(LucideIcons.Trash2, "Delete", onDelete)
         }
     }
