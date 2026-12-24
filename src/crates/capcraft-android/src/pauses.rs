@@ -16,7 +16,7 @@ use concat_project::model::{ClipKind, MediaKind};
 
 use crate::loudness::level;
 use crate::session::{MobileSession, TimelineView};
-use crate::speech::TranscriptLine;
+use crate::speech::{TranscriptLine, TranscriptWord};
 use crate::{MobileError, micros, seconds};
 
 /// The rate the sound is read at for this.
@@ -78,15 +78,24 @@ fn after_cuts(t: f64, cuts: &[(f64, f64)]) -> f64 {
 
 /// `lines` moved to where they sit once `cuts` are taken out; a line that
 /// was all pause is dropped.
-fn moved(lines: Vec<TranscriptLine>, cuts: &[(f64, f64)]) -> Vec<TranscriptLine> {
+pub(crate) fn moved(lines: Vec<TranscriptLine>, cuts: &[(f64, f64)]) -> Vec<TranscriptLine> {
     lines
         .into_iter()
         .filter_map(|line| {
-            let start = micros(after_cuts(seconds(line.start_us), cuts));
-            let end = micros(after_cuts(seconds(line.end_us), cuts));
-            (end > start).then_some(TranscriptLine {
+            let at = |us: i64| micros(after_cuts(seconds(us), cuts));
+            let (start, end) = (at(line.start_us), at(line.end_us));
+            (end > start).then(|| TranscriptLine {
                 start_us: start,
                 end_us: end,
+                words: line
+                    .words
+                    .into_iter()
+                    .map(|word| TranscriptWord {
+                        start_us: at(word.start_us),
+                        end_us: at(word.end_us),
+                        ..word
+                    })
+                    .collect(),
                 ..line
             })
         })
@@ -208,6 +217,7 @@ mod tests {
             start_us: micros(a),
             end_us: micros(b),
             text: String::new(),
+            words: Vec::new(),
         };
         // a pause from 1.5 to 2.5 s and one from 4 to 5 s
         let cuts = [(1.5, 2.5), (4.0, 5.0)];
