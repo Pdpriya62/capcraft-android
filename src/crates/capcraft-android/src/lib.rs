@@ -61,6 +61,7 @@ pub mod subtitles;
 pub mod text_tools;
 pub mod tracking;
 pub mod voice;
+pub mod words;
 
 uniffi::setup_scaffolding!();
 

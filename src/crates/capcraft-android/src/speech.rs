@@ -42,16 +42,31 @@ pub trait SpeechListener: Send + Sync {
     fn on_failed(&self, message: String);
 }
 
+/// One word of the transcript.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct TranscriptWord {
+    /// Where it starts, microseconds into the timeline.
+    pub start_us: i64,
+    /// Where it ends.
+    pub end_us: i64,
+    /// The word, with the punctuation after it.
+    pub text: String,
+    /// Whether it is a hesitation, an "um" or an "uh".
+    pub filler: bool,
+}
+
 /// One line of the transcript: what was said, from when to when on the
 /// timeline.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct TranscriptLine {
     /// Where it starts, microseconds into the timeline.
     pub start_us: i64,
     /// Where it ends.
     pub end_us: i64,
-    /// The words.
+    /// The words, as one text.
     pub text: String,
+    /// The words, one by one.
+    pub words: Vec<TranscriptWord>,
 }
 
 /// What a transcript job reports.
@@ -99,6 +114,7 @@ fn heard(
                         source_start: clip.source_start,
                         window: clip.duration * clip.speed,
                         model_id: model_id.to_owned(),
+                        words: false,
                     },
                 ))
             })
@@ -436,7 +452,10 @@ impl MobileSession {
         listener: Arc<dyn TranscriptListener>,
     ) -> Result<(), MobileError> {
         let dirs = context()?.dirs.clone();
-        let windows = heard(&self, &model_id)?;
+        let mut windows = heard(&self, &model_id)?;
+        for (_, _, request) in &mut windows {
+            request.words = true;
+        }
         if windows.is_empty() {
             return Err(MobileError::Failed(
                 "There is no sound on the timeline to transcribe.".to_owned(),
@@ -456,18 +475,17 @@ impl MobileSession {
                     });
                     match result {
                         Ok(segments) => {
-                            for segment in segments {
-                                let text = segment.text.trim().to_owned();
-                                let from = start + segment.start / speed.max(1e-6);
-                                let to = start + segment.end / speed.max(1e-6);
-                                if !text.is_empty() && to - from > 0.05 {
-                                    lines.push(TranscriptLine {
-                                        start_us: crate::micros(from),
-                                        end_us: crate::micros(to),
-                                        text,
-                                    });
-                                }
-                            }
+                            let at = |t: f64| crate::micros(start + t / speed.max(1e-6));
+                            let words = segments
+                                .into_iter()
+                                .map(|word| TranscriptWord {
+                                    start_us: at(word.start),
+                                    end_us: at(word.end),
+                                    filler: crate::words::is_filler(&word.text),
+                                    text: word.text,
+                                })
+                                .collect();
+                            lines.extend(crate::words::lines(words));
                         }
                         Err(message) => {
                             listener.on_failed(message);

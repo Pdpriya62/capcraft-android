@@ -27,8 +27,8 @@ use concat_host::{AppDirs, SingleFlight};
 use concat_media::{AudioDecoder, AudioOptions, SampleFormat};
 use serde::{Deserialize, Serialize};
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperVadContext,
-    WhisperVadContextParams, WhisperVadParams,
+    DtwMode, DtwModelPreset, DtwParameters, FullParams, SamplingStrategy, WhisperContext,
+    WhisperContextParameters, WhisperVadContext, WhisperVadContextParams, WhisperVadParams,
 };
 
 use crate::{DownloadProgress, JobStage};
@@ -356,10 +356,16 @@ pub struct TranscribeRequest {
     pub window: f64,
     /// Which model to use, e.g. "base.en".
     pub model_id: String,
+    /// One segment for each word, timed closely enough to cut the sound by,
+    /// rather than one for each caption. Slower than captions.
+    #[serde(default)]
+    pub words: bool,
 }
 
 struct LoadedModel {
     id: String,
+    /// Loaded to time words, which every run on it then pays for.
+    words: bool,
     context: WhisperContext,
 }
 
@@ -542,15 +548,29 @@ impl Transcriber {
             .model
             .lock()
             .map_err(|_| "transcriber state poisoned".to_owned())?;
-        if loaded.as_ref().map(|model| model.id.as_str()) != Some(request.model_id.as_str()) {
+        if !loaded
+            .as_ref()
+            .is_some_and(|model| model.id == request.model_id && model.words == request.words)
+        {
             // Load before overwriting: a failed load keeps the old model.
             progress(JobStage::Loading);
             cpu_backend()?;
-            let context =
-                WhisperContext::new_with_params(&model_path, WhisperContextParameters::default())
-                    .map_err(|error| format!("could not load the model: {error}"))?;
+            let mut how = WhisperContextParameters::default();
+            if request.words
+                && let Some(model_preset) = word_heads(&request.model_id)
+            {
+                // The two do not go together, and whisper drops the timing.
+                how.flash_attn(false);
+                how.dtw_parameters(DtwParameters {
+                    mode: DtwMode::ModelPreset { model_preset },
+                    ..DtwParameters::default()
+                });
+            }
+            let context = WhisperContext::new_with_params(&model_path, how)
+                .map_err(|error| format!("could not load the model: {error}"))?;
             *loaded = Some(LoadedModel {
                 id: request.model_id.clone(),
+                words: request.words,
                 context,
             });
         }
@@ -583,6 +603,11 @@ impl Transcriber {
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
         params.set_suppress_blank(true);
+        if request.words {
+            params.set_token_timestamps(true);
+            params.set_max_len(1);
+            params.set_split_on_word(true);
+        }
         // The raw hooks, not `set_abort_callback_safe`. whisper-rs 0.16's
         // safe one hands whisper a pointer to a boxed trait object with a
         // trampoline typed for the closure itself, so whisper reads the
@@ -630,6 +655,17 @@ impl Transcriber {
             return Err("transcription cancelled".to_owned());
         }
 
+        if request.words {
+            let words = state.as_iter().filter_map(|segment| {
+                let times: Vec<i64> = (0..segment.n_tokens())
+                    .filter_map(|index| Some(segment.get_token(index)?.token_data().t_dtw))
+                    .collect();
+                let text = segment.to_str_lossy().ok()?.trim().to_owned();
+                let own = (segment.start_timestamp(), segment.end_timestamp());
+                Some((text, own, times))
+            });
+            return Ok(at_quiet(timed_words(words, &speech), &samples));
+        }
         Ok(state
             .as_iter()
             .filter_map(|segment| {
@@ -652,6 +688,98 @@ impl Transcriber {
     pub fn is_busy(&self) -> bool {
         self.gate.is_busy()
     }
+}
+
+/// How the words of `model_id` are timed: by which of the model's attention
+/// heads follow the sound (whisper.cpp's DTW), which differ from one model
+/// to the next. None for a model that is not known here, whose words keep
+/// whisper's rougher times.
+fn word_heads(model_id: &str) -> Option<DtwModelPreset> {
+    Some(match model_id {
+        "tiny.en" => DtwModelPreset::TinyEn,
+        "tiny" => DtwModelPreset::Tiny,
+        "base.en" => DtwModelPreset::BaseEn,
+        "base" => DtwModelPreset::Base,
+        "small.en" => DtwModelPreset::SmallEn,
+        "small" => DtwModelPreset::Small,
+        _ => return None,
+    })
+}
+
+/// Words with the times to cut them by, from whisper's segments of a word
+/// each: its text, whisper's own start and end, and when each of its tokens
+/// was heard (-1 for one that was not), all in centiseconds.
+///
+/// A token is heard about when it ends, so a word lasts from the last token
+/// heard before it to its own last, its comma's pause with it. Whisper's own
+/// times shared a stretch of speech out by the length of the text: a drawn
+/// out "umm" kept half its sound when cut by them. The first word after a
+/// silence starts with the stretch of `speech` (seconds) it ends in, so the
+/// silence is not part of it.
+fn timed_words(
+    words: impl Iterator<Item = (String, (i64, i64), Vec<i64>)>,
+    speech: &[(f64, f64)],
+) -> Vec<Segment> {
+    let mut heard: Option<i64> = None;
+    let mut timed: Vec<Segment> = Vec::new();
+    for (text, own, times) in words {
+        let last = times.into_iter().filter(|time| *time >= 0).max();
+        let (start, end) = match last {
+            Some(last) => (heard.unwrap_or(own.0), last),
+            None => own,
+        };
+        heard = last.or(heard);
+        // a short word heard together with the one before it has no time of
+        // its own: it goes with that word, rather than out of the text
+        if end <= start
+            && !text.is_empty()
+            && !text.starts_with('[')
+            && let Some(before) = timed.last_mut()
+        {
+            before.text.push(' ');
+            before.text.push_str(&text);
+            continue;
+        }
+        let (start, end) = (start as f64 / 100.0, end as f64 / 100.0);
+        let spoken = speech.iter().rev().find(|(from, _)| *from < end);
+        let start = spoken.map_or(start, |(from, _)| start.max(*from));
+        timed.extend(keep_segment(start, end, text));
+    }
+    timed
+}
+
+/// `words` with each edge moved to the quietest point near it, so a cut there
+/// takes the whole of a word and none of the next. Eighty milliseconds
+/// either way: further reached into the pauses inside neighbouring words.
+fn at_quiet(mut words: Vec<Segment>, samples: &[f32]) -> Vec<Segment> {
+    /// 10 ms at 16 kHz.
+    const SLICE: usize = 160;
+    const REACH: usize = 8;
+    let power: Vec<f32> = samples
+        .chunks(SLICE)
+        .map(|slice| slice.iter().map(|s| s * s).sum::<f32>() / slice.len() as f32)
+        .collect();
+    // over three slices, so one crossing of zero does not pass for quiet
+    let around = |at: usize| {
+        let near = &power[at.saturating_sub(1)..(at + 2).min(power.len())];
+        near.iter().sum::<f32>() / near.len() as f32
+    };
+    let settle = |seconds: f64| {
+        let at = (seconds * 100.0).round().max(0.0) as usize;
+        let near = at.saturating_sub(REACH)..(at + REACH + 1).min(power.len());
+        let quietest = near.clone().map(around).fold(f32::INFINITY, f32::min);
+        // the nearest of those about as quiet, not the far end of a pause
+        near.filter(|&slice| around(slice) <= quietest * 1.5 + 5e-8)
+            .min_by_key(|slice| slice.abs_diff(at))
+            .map_or(seconds, |slice| slice as f64 / 100.0)
+    };
+    for word in &mut words {
+        let (start, end) = (settle(word.start), settle(word.end));
+        if end > start {
+            (word.start, word.end) = (start, end);
+        }
+    }
+    words
 }
 
 /// Whisper marks silence and music with bracketed stage directions
@@ -689,6 +817,7 @@ mod tests {
                     source_start: 0.0,
                     window,
                     model_id,
+                    words: std::env::var("CONCAT_CAPTION_WORDS").is_ok(),
                 },
                 |_| {},
             )
@@ -699,6 +828,81 @@ mod tests {
                 segment.start, segment.end, segment.text
             );
         }
+    }
+
+    #[test]
+    fn a_word_heard_with_the_one_before_it_stays_in_the_text() {
+        let heard = [
+            (" logon", (0, 60), vec![40]),
+            ("ki", (60, 60), vec![40]),
+            ("maut.", (60, 90), vec![90]),
+        ];
+        let words = heard.map(|(text, own, times)| (text.trim().to_owned(), own, times));
+        let words = timed_words(words.into_iter(), &[]);
+        let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+        assert_eq!(texts, ["logon ki", "maut."]);
+    }
+
+    #[test]
+    fn a_words_edges_move_to_the_quiet_beside_it() {
+        // a second of tone, silent from 0.40 to 0.50 s
+        let samples: Vec<f32> = (0..16_000)
+            .map(|i| {
+                let quiet = (6_400..8_000).contains(&i);
+                if quiet {
+                    0.0
+                } else {
+                    (i as f32 * 0.1).sin() * 0.3
+                }
+            })
+            .collect();
+        let word = |start, end| Segment {
+            start,
+            end,
+            text: "um".to_owned(),
+        };
+        let moved = at_quiet(vec![word(0.1, 0.36), word(0.45, 0.9)], &samples);
+        assert!((0.40..=0.42).contains(&moved[0].end), "{}", moved[0].end);
+        assert_eq!(moved[1].start, 0.45, "already quiet");
+        let past = at_quiet(vec![word(0.5, 3.0)], &samples);
+        assert_eq!(past[0].end, 3.0, "past the end of the sound");
+    }
+
+    #[test]
+    fn a_word_lasts_from_the_one_before_it_to_its_own_last_token() {
+        // "video, and um, that" as the base model heard it: whisper's own
+        // times put the "um" (9.48 to 9.84) at 9.80 to 10.00.
+        let words = timed_words(
+            [
+                ("video,", (863, 937), vec![886, 932]),
+                ("and", (937, 980), vec![948]),
+                ("um,", (980, 1000), vec![984, 1000]),
+                ("that", (1000, 1034), vec![1026]),
+                ("[BLANK_AUDIO]", (1034, 1088), vec![-1]),
+                ("is", (1100, 1120), vec![-1]),
+                ("Then", (1120, 3550), vec![3560]),
+            ]
+            .into_iter()
+            .map(|(text, own, times)| (text.to_owned(), own, times)),
+            &[(0.1, 11.3), (35.2, 40.0)],
+        );
+        let spans: Vec<_> = words
+            .iter()
+            .map(|word| (word.text.as_str(), word.start, word.end))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("video,", 8.63, 9.32),
+                ("and", 9.32, 9.48),
+                ("um,", 9.48, 10.0),
+                ("that", 10.0, 10.26),
+                // not heard, so whisper's own times
+                ("is", 11.0, 11.2),
+                // after a silence, which is not part of it
+                ("Then", 35.2, 35.6),
+            ]
+        );
     }
 
     /// The reporter's clip in #438: five lines, each after a silence.
@@ -782,6 +986,7 @@ mod real_audio {
             source_start: 0.0,
             window: 30.0,
             model_id: "tiny.en".to_owned(),
+            words: false,
         };
         let segments = transcriber
             .transcribe(&dirs, &request, |stage| eprintln!("{stage:?}"))
